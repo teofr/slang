@@ -186,6 +186,9 @@ bench_projects! {
     }
 }
 
+// PRs measure and alert on this benchmark alone, selected by its ID.
+// __SLANG_V2_GATE_BENCHMARK__ (keep in sync)
+//
 // NOTE: it skips flamegraphs, since drawing them run out of memory (over 6 GB on
 // one of the smallest projects, on aarch64), and the run fails without any message.
 bench_projects! {

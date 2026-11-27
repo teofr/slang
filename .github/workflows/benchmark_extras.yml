@@ -1,0 +1,119 @@
+name: "benchmark_extras"
+
+# On request, runs a benchmark suite on a PR the way 'main' does, and compares it against 'main' on a best-effort basis,
+# without ever alerting. Each suite has its own label: 'ci:perf:<suite>'. The only PR benchmark that alerts is the
+# 'slang_v2' gate, in 'benchmark_cargo_slang_v2.yml'.
+
+on:
+  pull_request:
+    types:
+      - "opened"
+      - "synchronize"
+      - "reopened"
+      - "labeled"
+
+permissions: {}
+
+# Each job has its own concurrency group: adding a label only cancels the runs of that label's suite. Events for other
+# labels get a group of their own (and then skip), so that they never cancel anything.
+jobs:
+  slang-v2:
+    if: >-
+      ${{
+        contains(github.event.pull_request.labels.*.name, 'ci:perf:v2')
+        && (github.event.action != 'labeled' || github.event.label.name == 'ci:perf:v2')
+      }}
+
+    concurrency:
+      group: "${{ github.workflow }}-slang-v2-${{ (github.event.action != 'labeled' || github.event.label.name == 'ci:perf:v2') && github.ref_name || github.run_id }}"
+      cancel-in-progress: true
+
+    permissions:
+      contents: "read"
+      pull-requests: "write"
+      checks: "write"
+
+    uses: "./.github/workflows/benchmark_suite.yml"
+    with:
+      infra-command: "cargo"
+      infra-suite: "slang-v2"
+      setup-args: "setup:cargo setup:pipenv"
+      extras: true
+    secrets:
+      bencher-api-key: "${{ secrets.BENCHER_API_KEY__CARGO_SLANG_V2 }}"
+
+  slang:
+    if: >-
+      ${{
+        contains(github.event.pull_request.labels.*.name, 'ci:perf:slang')
+        && (github.event.action != 'labeled' || github.event.label.name == 'ci:perf:slang')
+      }}
+
+    concurrency:
+      group: "${{ github.workflow }}-slang-${{ (github.event.action != 'labeled' || github.event.label.name == 'ci:perf:slang') && github.ref_name || github.run_id }}"
+      cancel-in-progress: true
+
+    permissions:
+      contents: "read"
+      pull-requests: "write"
+      checks: "write"
+
+    uses: "./.github/workflows/benchmark_suite.yml"
+    with:
+      infra-command: "cargo"
+      infra-suite: "slang"
+      setup-args: "setup:cargo setup:pipenv"
+      extras: true
+    secrets:
+      bencher-api-key: "${{ secrets.BENCHER_API_KEY__CARGO_SLANG }}"
+
+  cmp:
+    if: >-
+      ${{
+        contains(github.event.pull_request.labels.*.name, 'ci:perf:cmp')
+        && (github.event.action != 'labeled' || github.event.label.name == 'ci:perf:cmp')
+      }}
+
+    concurrency:
+      group: "${{ github.workflow }}-cmp-${{ (github.event.action != 'labeled' || github.event.label.name == 'ci:perf:cmp') && github.ref_name || github.run_id }}"
+      cancel-in-progress: true
+
+    permissions:
+      contents: "read"
+      pull-requests: "write"
+      checks: "write"
+
+    uses: "./.github/workflows/benchmark_suite.yml"
+    with:
+      infra-command: "cargo"
+      infra-suite: "comparison"
+      setup-args: "setup:cargo setup:pipenv"
+      extras: true
+    secrets:
+      bencher-api-key: "${{ secrets.BENCHER_API_KEY__CARGO_CMP }}"
+
+  npm:
+    if: >-
+      ${{
+        contains(github.event.pull_request.labels.*.name, 'ci:perf:npm')
+        && (github.event.action != 'labeled' || github.event.label.name == 'ci:perf:npm')
+      }}
+
+    concurrency:
+      group: "${{ github.workflow }}-npm-${{ (github.event.action != 'labeled' || github.event.label.name == 'ci:perf:npm') && github.ref_name || github.run_id }}"
+      cancel-in-progress: true
+
+    permissions:
+      contents: "read"
+      pull-requests: "write"
+      checks: "write"
+
+    uses: "./.github/workflows/benchmark_suite.yml"
+    with:
+      infra-command: "npm"
+      setup-args: "setup:cargo setup:npm"
+      check-npm: true
+      upload-gungraun-data: false
+      extras: true
+    secrets:
+      bencher-api-key: "${{ secrets.BENCHER_API_KEY__NPM }}"

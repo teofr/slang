@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use anyhow::{Result, ensure};
@@ -6,7 +7,7 @@ use infra_utils::commands::Command;
 use infra_utils::paths::{FileWalker, PathExtensions};
 
 use crate::commands::perf::binaries;
-use crate::toolchains::bencher::{BencherProject, BencherThreshold, run_bench};
+use crate::toolchains::bencher::{BencherProject, BencherThreshold, PrUpload, run_bench};
 use crate::toolchains::pipenv::PipEnv;
 use crate::utils::DryRun;
 
@@ -17,18 +18,8 @@ pub struct CargoController {
     bench: Benches,
     #[command(flatten)]
     dry_run: DryRun,
-    /// Run as a PR benchmark with regression detection via bencher start points.
-    ///
-    /// Defaults to "fast" mode (DHAT skipped, Callgrind only). Pass
-    /// "--pr-benchmark=full" to also run DHAT.
-    #[arg(
-        long,
-        value_name = "MODE",
-        num_args = 0..=1,
-        require_equals = true,
-        default_missing_value = "fast",
-        conflicts_with = "dry_run"
-    )]
+    /// Run as a PR benchmark, uploaded to the PR's bencher branches (see each mode).
+    #[arg(long, value_name = "MODE", require_equals = true)]
     pr_benchmark: Option<PrBenchmarkMode>,
     #[arg(long)]
     no_deps: bool,
@@ -64,20 +55,46 @@ enum Benches {
     },
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, ValueEnum)]
+#[derive(Clone, Debug, PartialEq, Eq, ValueEnum)]
 enum PrBenchmarkMode {
-    /// Skip DHAT (run Callgrind only) to keep PRs fast.
-    #[default]
-    Fast,
-    /// Run DHAT too, matching what `main` measures.
-    Full,
+    /// Measure the PR's base commit: the first arm of a base-vs-head comparison ('slang-v2' only).
+    ///
+    /// Runs the gating benchmark alone, and records its numbers as the only report on the PR's
+    /// bencher branch, without thresholds.
+    Base,
+    /// Measure the PR's own commit, right after "base" in the same job ('slang-v2' only).
+    ///
+    /// Runs the gating benchmark alone, and compares it against the "base" report with thresholds,
+    /// posting the result to the PR. This is the only PR benchmark that alerts.
+    Head,
+    /// Measure every benchmark of the suite on the PR's commit, as `main` does, on request.
+    ///
+    /// Compared against `main` (best effort), and never alerts.
+    Extras,
 }
+
+/// The only 'slang-v2' benchmark that PRs measure and alert on: a whole user session, measured on
+/// both the PR's base and head commits (see `PrBenchmarkMode::Base`).
+// __SLANG_V2_GATE_BENCHMARK__ (keep in sync)
+const SLANG_V2_GATE_FILTER: &str = "slang_v2::pipeline::user_workflow::*";
+
+/// The GitHub check that the gating benchmark's results are posted under: `Bencher Report (<id>)`.
+const SLANG_V2_GATE_CI_ID: &str = "v2-gate";
 
 /// The package holding every cargo benchmark suite.
 const PACKAGE: &str = "solidity_testing_perf_cargo";
 
 impl CargoController {
     pub fn execute(&self) -> Result<()> {
+        ensure!(
+            matches!(self.bench, Benches::SlangV2)
+                || !matches!(
+                    self.pr_benchmark,
+                    Some(PrBenchmarkMode::Base | PrBenchmarkMode::Head)
+                ),
+            "'--pr-benchmark=base|head' only applies to 'slang-v2'."
+        );
+
         match &self.bench {
             Benches::Comparison => self.run_gungraun_suite("comparison", BencherProject::CargoCmp),
             Benches::Slang => self.run_gungraun_suite("slang", BencherProject::CargoSlang),
@@ -116,8 +133,7 @@ impl CargoController {
 
         // Bencher supports multiple languages/frameworks: https://bencher.dev/docs/explanation/adapters/
         // We currently only have one benchmark suite (Rust/gungraun), but we can add more here in the future.
-        self.run_gungraun_bench(bench_name, bencher_project);
-        Ok(())
+        self.run_gungraun_bench(bench_name, bencher_project)
     }
 
     /// Runs a wall-clock suite: no Valgrind, no external deps to install, and
@@ -140,7 +156,7 @@ impl CargoController {
             .run();
     }
 
-    fn run_gungraun_bench(&self, bench_name: &str, bencher_project: BencherProject) {
+    fn run_gungraun_bench(&self, bench_name: &str, bencher_project: BencherProject) -> Result<()> {
         let test_runner = format!("cargo bench --package {PACKAGE} --bench {bench_name}");
 
         // gungraun's metrics come from valgrind's simulation, so they're deterministic: any change reflects a
@@ -150,22 +166,31 @@ impl CargoController {
             BencherThreshold::new(measure, upper_boundary).with_max_sample_size("1")
         };
 
-        // DHAT is much slower than Callgrind, so fast PR benchmarks skip it and
-        // run Callgrind only.
-        // __SLANG_PERF_SKIP_DHAT_ENV__ (keep in sync)
-        let skip_dhat = matches!(self.pr_benchmark, Some(PrBenchmarkMode::Fast));
-        let bench_env: &[(&str, &str)] = if skip_dhat {
-            &[("SLANG_PERF_SKIP_DHAT", "1")]
-        } else {
-            &[]
+        let dry_run = self.dry_run.get();
+
+        let (pr_upload, filter) = match self.pr_benchmark {
+            None => (None, None),
+            Some(PrBenchmarkMode::Base) => (Some(PrUpload::Base), Some(SLANG_V2_GATE_FILTER)),
+            Some(PrBenchmarkMode::Head) => (
+                Some(PrUpload::Head {
+                    ci_id: SLANG_V2_GATE_CI_ID,
+                }),
+                Some(SLANG_V2_GATE_FILTER),
+            ),
+            Some(PrBenchmarkMode::Extras) => (Some(PrUpload::Extras), None),
         };
 
-        run_bench(
-            self.dry_run.get(),
-            self.pr_benchmark.is_some(),
-            bencher_project,
-            "rust_gungraun",
-            &[
+        let thresholds = if pr_upload == Some(PrUpload::Extras) {
+            // Extras are compared against `main` on a best-effort basis, so they show the difference
+            // but never alert: a 100,000% boundary. Only on measures that can't be 0, since bencher
+            // alerts on any value over a baseline of 0, whatever the boundary.
+            vec![
+                threshold("estimated-cycles", "1000"),
+                threshold("instructions", "1000"),
+                threshold("total-read-write", "1000"),
+            ]
+        } else {
+            vec![
                 // Most measures use a tight 1% threshold:
                 threshold("estimated-cycles", "0.01"),
                 threshold("instructions", "0.01"),
@@ -194,8 +219,24 @@ impl CargoController {
                 threshold("l1-hits", "1"),
                 threshold("ll-hits", "1"),
                 threshold("ram-hits", "1"),
-            ],
-            bench_env,
+            ]
+        };
+
+        let mut bench_env = vec![];
+
+        if let (Some(mode), Some(filter)) = (&self.pr_benchmark, filter) {
+            let benchmarks = Self::list_benchmarks(bench_name, filter)?;
+            Self::check_gate_benchmarks(mode, &benchmarks)?;
+            bench_env.push(("GUNGRAUN_FILTER", filter));
+        }
+
+        run_bench(
+            dry_run,
+            pr_upload,
+            bencher_project,
+            "rust_gungraun",
+            &thresholds,
+            &bench_env,
             &test_runner,
         );
 
@@ -212,6 +253,90 @@ Reports/Logs: {reports_dir:?}
 - DHAT traces (dhat.*.out) can be viewed using the [dhat/dh_view.html] tool from the Valgrind release [https://valgrind.org/downloads/].
 
 ");
+
+        Ok(())
+    }
+
+    /// Lists the benchmarks of the `bench_name` suite that `filter` selects, failing if there are none:
+    /// a filter that matches nothing makes gungraun run nothing, successfully.
+    fn list_benchmarks(bench_name: &str, filter: &str) -> Result<BTreeSet<String>> {
+        // Build first, visibly: the listing below captures its output, and building is most of the job.
+        Command::new("cargo")
+            .args([
+                "bench",
+                "--package",
+                PACKAGE,
+                "--bench",
+                bench_name,
+                "--no-run",
+            ])
+            .run();
+
+        let listing = Command::new("cargo")
+            .args(["bench", "--package", PACKAGE, "--bench", bench_name])
+            .args(["--", "--list"])
+            .env("GUNGRAUN_FILTER", filter)
+            .evaluate()?;
+
+        // gungraun prints one '<module path>: benchmark' line per benchmark that the filter selects.
+        let benchmarks: BTreeSet<String> = listing
+            .lines()
+            .filter_map(|line| line.strip_suffix(": benchmark"))
+            .map(str::to_owned)
+            .collect();
+
+        ensure!(
+            !benchmarks.is_empty(),
+            "No '{bench_name}' benchmark matches '{filter}':\n{listing}"
+        );
+
+        Ok(benchmarks)
+    }
+
+    /// Checks the gating benchmarks before measuring them, so that the gate can't pass silently.
+    ///
+    /// The "base" arm records the benchmarks it measures, and the "head" arm (run after it, in the same
+    /// job) fails if none of its own were measured on the base too: bencher only compares a benchmark
+    /// against a previous measurement of the same one, and passes everything that has none.
+    fn check_gate_benchmarks(mode: &PrBenchmarkMode, benchmarks: &BTreeSet<String>) -> Result<()> {
+        let base_list = Path::repo_path("target/benchmark-gate/base-benchmarks.txt");
+
+        match mode {
+            PrBenchmarkMode::Base => {
+                std::fs::create_dir_all(base_list.unwrap_parent())?;
+                let names: Vec<&str> = benchmarks.iter().map(String::as_str).collect();
+                std::fs::write(&base_list, names.join("\n"))?;
+            }
+            PrBenchmarkMode::Head => {
+                ensure!(
+                    base_list.exists(),
+                    "{base_list:?} not found: run '--pr-benchmark=base' on the PR's base commit first."
+                );
+                let base_benchmarks: BTreeSet<String> = std::fs::read_to_string(&base_list)?
+                    .lines()
+                    .map(str::to_owned)
+                    .collect();
+
+                ensure!(
+                    !benchmarks.is_disjoint(&base_benchmarks),
+                    "None of the gating benchmarks was measured on the PR's base, so nothing could be compared \
+                     (expected if this PR renames them all).\nBase: {base_benchmarks:?}\nHead: {benchmarks:?}"
+                );
+
+                // Expected when a PR adds, removes, or renames a project, but worth seeing in the PR's checks.
+                for name in benchmarks.difference(&base_benchmarks) {
+                    println!(
+                        "::warning::'{name}' is not measured on the PR's base, so it is not compared."
+                    );
+                }
+                for name in base_benchmarks.difference(benchmarks) {
+                    println!("::warning::'{name}' is not measured on the PR anymore.");
+                }
+            }
+            PrBenchmarkMode::Extras => {}
+        }
+
+        Ok(())
     }
 
     fn generate_callgraph(reports_dir: std::path::PathBuf) {

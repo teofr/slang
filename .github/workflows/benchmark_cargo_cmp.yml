@@ -16,13 +16,12 @@ on:
     branches:
       - "main"
 
-  # Run on pull requests (smoke test always, full benchmark with 'ci:perf' label):
+  # Run a smoke test on pull requests (the whole suite runs on request, see 'benchmark_extras.yml'):
   pull_request:
     types:
       - "opened"
       - "synchronize"
       - "reopened"
-      - "labeled"
 
 permissions: {}
 
@@ -43,8 +42,6 @@ jobs:
       infra-command: "cargo"
       infra-suite: "comparison"
       setup-args: "setup:cargo setup:pipenv"
-      pr-benchmark: "${{ contains(github.event.pull_request.labels.*.name, 'ci:perf') || contains(github.event.pull_request.labels.*.name, 'ci:perf:full') }}"
-      pr-benchmark-flag: "${{ contains(github.event.pull_request.labels.*.name, 'ci:perf:full') && '--pr-benchmark=full' || '--pr-benchmark' }}"
       dry-run: "${{ inputs.dryRun == true }}"
     secrets:
       bencher-api-key: "${{ secrets.BENCHER_API_KEY__CARGO_CMP }}"
