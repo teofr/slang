@@ -4,8 +4,8 @@ use gungraun::{Callgrind, Dhat, Direction, FlamegraphConfig, LibraryBenchmarkCon
 /// [`benchmark_config_with_num_callers`] skip the DHAT tool and run Callgrind
 /// only.
 ///
-/// DHAT is expensive (especially at high `num_callers`), so in certain
-/// cases we want to skip it.
+/// DHAT is expensive (especially at high `num_callers`), so runs that only
+/// need instruction counts skip it: opt-in PR extras, and local runs.
 // __SLANG_PERF_SKIP_DHAT_ENV__ (keep in sync)
 pub const SKIP_DHAT_ENV: &str = "SLANG_PERF_SKIP_DHAT";
 
@@ -48,9 +48,9 @@ pub fn benchmark_config_with_num_callers(num_callers: usize) -> LibraryBenchmark
         // Let's disable this behavior to be able to execute our infra utilities:
         .env_clear(false);
 
-    // The 'DHAT' tool is much slower than Callgrind, so it's skipped on PR
-    // benchmarks for the slower suites (see `SKIP_DHAT_ENV`). When enabled, it
-    // reports these metrics: https://valgrind.org/docs/manual/dh-manual.html
+    // The 'DHAT' tool is much slower than Callgrind, so some runs skip it
+    // (see `SKIP_DHAT_ENV`). When enabled, it reports these metrics:
+    // https://valgrind.org/docs/manual/dh-manual.html
     //
     // Total bytes:             How many bytes were allocated over the entire execution.
     // Total blocks:            How many heap blocks were allocated over the entire execution.

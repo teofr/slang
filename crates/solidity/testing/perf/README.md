@@ -54,17 +54,29 @@ storage layouts, walking and querying the AST, navigating definitions and refere
   lazily initialized static). Allocations whose call stack is deeper than DHAT's `--num-callers` (`500`, its maximum) are not
   attributed to the benchmark at all, though, and a few of the deepest expression-building stacks (in `cooldogs`) already are.
 
+<!-- __SLANG_V2_PR_BENCHMARK__ (keep in sync) -->
+
+It is also the only `slang_v2` benchmark that pull requests measure and alert on. Their benchmark job first checks out the PR's
+base commit (the first parent of GitHub's test merge commit) and runs `infra perf cargo --pr-benchmark=base slang-v2`, which
+measures `user_workflow` alone and records it as the only report on the PR's bencher branch. It then checks out the PR itself
+and runs `--pr-benchmark=head`, which measures it again and compares it against that report, posting the result under its own
+`Bencher Report (v2-pr)` check, which a regression fails (the benchmark job itself still passes). Both arms run in the same
+job, on the same machine and from the same directory, so the comparison doesn't depend on which other runs happened (or failed)
+before. Every `slang_v2` benchmark is still recorded on each `main` push.
+
+### Benchmarks on pull requests
+
+Only the `slang_v2` PR benchmark above runs on every PR and alerts. The other suites only build (a smoke test), and are recorded on
+each `main` push. Any suite can also run on a PR on request, by adding its label: `ci:perf:v2`, `ci:perf:slang`, `ci:perf:cmp`,
+or `ci:perf:npm`, or all of them with `ci:perf` (handled by each suite's own workflow, through [`benchmark_suite.yml`](../../../../.github/workflows/benchmark_suite.yml)). That runs the whole suite as
+on `main` (`--pr-benchmark=extras`, without DHAT), and uploads it to the `<PR branch>@extras` bencher branch, which starts from
+`main`'s latest report. It has no thresholds, so it never alerts.
+
 ### Callgrind vs DHAT
 
-Every Valgrind-based cargo benchmark (all of them except [`slang_v2_wall_clock`](#wall-clock-benchmarks)) always runs [`callgrind`](https://kcachegrind.github.io/html/Home.html) (instructions, cache hits, estimated cycles). It can additionally run [`DHAT`](https://valgrind.org/docs/manual/dh-manual.html) for heap-allocation metrics, but DHAT is much slower, so we don't always run it:
-
-- On `main` (and plain local / `--dry-run` runs): all three suites run DHAT.
-- On PR benchmarks (`--pr-benchmark`, triggered by the `ci:perf` label): only the `slang_v2` suite runs DHAT (it's fast enough). The slower `slang` (v1) and `comparison` suites run callgrind only.
-- On full PR benchmarks (`--pr-benchmark=full`, triggered by the `ci:perf:full` label): the `slang` and `comparison` suites also run DHAT, matching `main`. (`slang_v2` is fast enough that its workflow always passes `--pr-benchmark=full`, so it runs DHAT on every PR regardless of the `ci:perf:full` label.)
+Every Valgrind-based cargo benchmark (all of them except [`slang_v2_wall_clock`](#wall-clock-benchmarks)) always runs [`callgrind`](https://kcachegrind.github.io/html/Home.html) (instructions, cache hits, estimated cycles). It can additionally run [`DHAT`](https://valgrind.org/docs/manual/dh-manual.html) for heap-allocation metrics. CI runs both on `main` and in the `slang_v2` PR benchmark. DHAT is much slower, though, so the opt-in PR extras and local runs skip it by setting the `SLANG_PERF_SKIP_DHAT` environment variable (a CLI flag on the bench binary isn't possible, since `gungraun`'s `main!` owns argument parsing).
 
 DHAT accuracy depends on its `num-callers` argument (see [`config.rs`](./cargo/src/config.rs)): `comparison` and `slang_v2` use the maximum (`500`) for accurate attribution, while `slang` (v1) is slow enough that it intentionally uses a smaller value (`12`) and accepts less accurate measurements.
-
-Whether DHAT runs on a given PR is therefore a per-suite CI decision: each workflow picks `--pr-benchmark` (fast, Callgrind only) or `--pr-benchmark=full`. `infra perf cargo` just maps the mode to DHAT on/off by setting the `SLANG_PERF_SKIP_DHAT` environment variable on the benchmark process (a CLI flag on the bench binary isn't possible, since `iai-callgrind`'s `main!` owns argument parsing).
 
 ### Wall-clock benchmarks
 
