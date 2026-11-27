@@ -50,6 +50,7 @@ storage layouts, walking and querying the AST, navigating definitions and refere
 
 - Most of its cost is building the `CompilationUnit` (parsing, IR building, and semantic analysis), so a regression in one of the
   cheaper queries has to be large to move it noticeably. The per-stage benchmarks are still recorded for that level of detail.
+- It produces no Callgrind flamegraph: drawing one for a call graph this large made `gungraun-runner` run out of memory.
 - Since the unit is dropped inside the measurement, DHAT's `At t-end` metrics should always be `0`. Anything else is a leak (or a
   lazily initialized static). Allocations whose call stack is deeper than DHAT's `--num-callers` (`500`, its maximum) are not
   attributed to the benchmark at all, though, and a few of the deepest expression-building stacks (in `cooldogs`) already are.

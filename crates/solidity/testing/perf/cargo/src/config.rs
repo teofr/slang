@@ -1,4 +1,6 @@
-use gungraun::{Callgrind, Dhat, Direction, FlamegraphConfig, LibraryBenchmarkConfig};
+use gungraun::{
+    Callgrind, Dhat, Direction, FlamegraphConfig, FlamegraphKind, LibraryBenchmarkConfig,
+};
 
 /// Env var that, when set (to any value), makes
 /// [`benchmark_config_with_num_callers`] skip the DHAT tool and run Callgrind
@@ -66,5 +68,15 @@ pub fn benchmark_config_with_num_callers(num_callers: usize) -> LibraryBenchmark
         config.tool(Dhat::with_args(dhat_args));
     }
 
+    config
+}
+
+/// Returns a per-benchmark override of [`benchmark_config_with_num_callers`] that skips the
+/// Callgrind flamegraphs.
+pub fn without_flamegraphs() -> LibraryBenchmarkConfig {
+    let mut config = LibraryBenchmarkConfig::default();
+    config.tool(
+        Callgrind::default().flamegraph(FlamegraphConfig::default().kind(FlamegraphKind::None)),
+    );
     config
 }

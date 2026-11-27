@@ -3,7 +3,7 @@
 use std::hint::black_box;
 
 use gungraun::{library_benchmark, library_benchmark_group, main};
-use solidity_testing_perf_cargo::config::benchmark_config_with_num_callers;
+use solidity_testing_perf_cargo::config::{benchmark_config_with_num_callers, without_flamegraphs};
 use solidity_testing_perf_cargo::tests;
 // Local aliases for the setup functions, so the generated benchmark ID reads
 // `parser_setup("uniswap")` instead of `tests :: slang_v2 :: parser :: setup("uniswap")`.
@@ -59,11 +59,11 @@ mod __dependencies_used_in_lib__ {
 // __SLANG_INFRA_PROJECT_LIST__ (keep in sync)
 macro_rules! bench_projects {
     (
-        #[library_benchmark(setup = $setup:ident)]
+        #[library_benchmark(setup = $setup:ident $(, config = $config:expr)?)]
         $($rest:tt)*
     ) => {
         paste::paste! {
-            #[library_benchmark(setup = [<$setup>])]
+            #[library_benchmark(setup = [<$setup>] $(, config = $config)?)]
             #[bench::uniswap("uniswap")]
             #[bench::multicall3("multicall3")]
             #[bench::create_x("create_x")]
@@ -186,8 +186,10 @@ bench_projects! {
     }
 }
 
+// NOTE: it skips flamegraphs, since drawing them run out of memory (over 6 GB on
+// one of the smallest projects, on aarch64), and the run fails without any message.
 bench_projects! {
-    #[library_benchmark(setup = user_workflow_setup)]
+    #[library_benchmark(setup = user_workflow_setup, config = without_flamegraphs())]
     fn user_workflow(
         input: tests::slang_v2::user_workflow::Input,
     ) -> tests::slang_v2::user_workflow::Output {
