@@ -230,6 +230,12 @@ impl CargoController {
             bench_env.push(("SLANG_PERF_SKIP_DHAT", "1"));
         }
 
+        // The PR benchmark measures on both of its arms, so drawing the flamegraphs would be paid twice.
+        // __SLANG_PERF_SKIP_FLAMEGRAPHS_ENV__ (keep in sync)
+        if matches!(pr_upload, Some(PrUpload::Base | PrUpload::Head { .. })) {
+            bench_env.push(("SLANG_PERF_SKIP_FLAMEGRAPHS", "1"));
+        }
+
         if let Some(filter) = filter {
             bench_env.push(("GUNGRAUN_FILTER", filter));
         }

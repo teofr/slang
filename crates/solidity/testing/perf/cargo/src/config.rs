@@ -1,4 +1,6 @@
-use gungraun::{Callgrind, Dhat, Direction, FlamegraphConfig, LibraryBenchmarkConfig};
+use gungraun::{
+    Callgrind, Dhat, Direction, FlamegraphConfig, FlamegraphKind, LibraryBenchmarkConfig,
+};
 
 /// Env var that, when set (to any value), makes
 /// [`benchmark_config_with_num_callers`] skip the DHAT tool and run Callgrind
@@ -8,6 +10,16 @@ use gungraun::{Callgrind, Dhat, Direction, FlamegraphConfig, LibraryBenchmarkCon
 /// need instruction counts skip it: opt-in PR extras, and local runs.
 // __SLANG_PERF_SKIP_DHAT_ENV__ (keep in sync)
 pub const SKIP_DHAT_ENV: &str = "SLANG_PERF_SKIP_DHAT";
+
+/// Env var that, when set (to any value), makes
+/// [`benchmark_config_with_num_callers`] skip the Callgrind flamegraphs.
+///
+/// Drawing them is costly for a large call graph: for `user_workflow`, it takes
+/// about a minute per run on CI, and over 6 GB of memory. So runs that don't
+/// need them skip it: the `slang_v2` PR benchmark (which pays it on both of its
+/// arms), and local runs on smaller machines.
+// __SLANG_PERF_SKIP_FLAMEGRAPHS_ENV__ (keep in sync)
+pub const SKIP_FLAMEGRAPHS_ENV: &str = "SLANG_PERF_SKIP_FLAMEGRAPHS";
 
 /// Shared `LibraryBenchmarkConfig` used by every perf benchmark in this crate.
 /// Centralised so the bench `main!` calls can't drift apart.
@@ -38,12 +50,9 @@ pub fn benchmark_config_with_num_callers(num_callers: usize) -> LibraryBenchmark
         // Total read+write:        Total memory reads/writes during the entire execution.
         // Estimated Cycles:        Number of CPU cycles (estimated) that went by during the entire execution.
         //
-        // We also enable flame graphs into Cargo's 'target' directory.
-        // They will be listed by 'infra perf' at the end of the run:
-        .tool(
-            Callgrind::default()
-                .flamegraph(FlamegraphConfig::default().direction(Direction::BottomToTop)),
-        )
+        // We also enable flame graphs into Cargo's 'target' directory, unless skipped
+        // (see `SKIP_FLAMEGRAPHS_ENV`). They will be listed by 'infra perf' at the end of the run:
+        .tool(Callgrind::default().flamegraph(flamegraph_config()))
         // 'valgrind' executes tests without any environment variables set by default.
         // Let's disable this behavior to be able to execute our infra utilities:
         .env_clear(false);
@@ -66,5 +75,14 @@ pub fn benchmark_config_with_num_callers(num_callers: usize) -> LibraryBenchmark
         config.tool(Dhat::with_args(dhat_args));
     }
 
+    config
+}
+
+fn flamegraph_config() -> FlamegraphConfig {
+    let mut config = FlamegraphConfig::default();
+    config.direction(Direction::BottomToTop);
+    if std::env::var_os(SKIP_FLAMEGRAPHS_ENV).is_some() {
+        config.kind(FlamegraphKind::None);
+    }
     config
 }

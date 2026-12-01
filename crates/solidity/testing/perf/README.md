@@ -62,7 +62,8 @@ measures `user_workflow` alone and records it as the only report on the PR's ben
 and runs `--pr-benchmark=head`, which measures it again and compares it against that report, posting the result under its own
 `Bencher Report (v2-pr)` check, which a regression fails (the benchmark job itself still passes). Both arms run in the same
 job, on the same machine and from the same directory, so the comparison doesn't depend on which other runs happened (or failed)
-before. Every `slang_v2` benchmark is still recorded on each `main` push.
+before. Both arms skip the Callgrind flamegraphs (by setting `SLANG_PERF_SKIP_FLAMEGRAPHS`), which `user_workflow`'s large call
+graph makes slow to draw. Every `slang_v2` benchmark is still recorded on each `main` push, flamegraphs included.
 
 ### Benchmarks on pull requests
 
@@ -74,7 +75,8 @@ on `main` (`--pr-benchmark=extras`, without DHAT), and uploads it to the `<PR br
 
 ### Callgrind vs DHAT
 
-Every Valgrind-based cargo benchmark (all of them except [`slang_v2_wall_clock`](#wall-clock-benchmarks)) always runs [`callgrind`](https://kcachegrind.github.io/html/Home.html) (instructions, cache hits, estimated cycles). It can additionally run [`DHAT`](https://valgrind.org/docs/manual/dh-manual.html) for heap-allocation metrics. CI runs both on `main` and in the `slang_v2` PR benchmark. DHAT is much slower, though, so the opt-in PR extras and local runs skip it by setting the `SLANG_PERF_SKIP_DHAT` environment variable (a CLI flag on the bench binary isn't possible, since `gungraun`'s `main!` owns argument parsing).
+Every Valgrind-based cargo benchmark (all of them except [`slang_v2_wall_clock`](#wall-clock-benchmarks)) always runs [`callgrind`](https://kcachegrind.github.io/html/Home.html) (instructions, cache hits, estimated cycles). It can additionally run [`DHAT`](https://valgrind.org/docs/manual/dh-manual.html) for heap-allocation metrics. CI runs both on `main` and in the `slang_v2` PR benchmark. DHAT is much slower, though, so the opt-in PR extras and local runs skip it by setting the `SLANG_PERF_SKIP_DHAT` environment variable (a CLI flag on the bench binary isn't possible, since `gungraun`'s `main!` owns argument parsing). Similarly,
+`SLANG_PERF_SKIP_FLAMEGRAPHS` skips the Callgrind flamegraphs, which take over 6 GB of memory to draw for `user_workflow`.
 
 DHAT accuracy depends on its `num-callers` argument (see [`config.rs`](./cargo/src/config.rs)): `comparison` and `slang_v2` use the maximum (`500`) for accurate attribution, while `slang` (v1) is slow enough that it intentionally uses a smaller value (`12`) and accepts less accurate measurements.
 
