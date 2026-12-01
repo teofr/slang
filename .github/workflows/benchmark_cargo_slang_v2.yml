@@ -98,9 +98,7 @@ jobs:
           PR_HEAD_SHA: "${{ github.event.pull_request.head.sha }}"
 
       - name: "Benchmark the PR's base > infra perf cargo --pr-benchmark=base slang-v2"
-        run: "./scripts/bin/infra perf cargo --pr-benchmark=base slang-v2"
-        env:
-          BENCHER_API_KEY: "${{ secrets.BENCHER_API_KEY__CARGO_SLANG_V2 }}"
+        run: "./scripts/bin/infra perf cargo --dry-run --pr-benchmark=base slang-v2"
 
       - name: "Upload the base's benchmarking data"
         uses: "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
@@ -118,9 +116,8 @@ jobs:
           git checkout --detach "${GITHUB_SHA}"
 
       - name: "Benchmark the PR > infra perf cargo --pr-benchmark=head slang-v2"
-        run: "./scripts/bin/infra perf cargo --pr-benchmark=head slang-v2"
+        run: "./scripts/bin/infra perf cargo --dry-run --pr-benchmark=head slang-v2"
         env:
-          BENCHER_API_KEY: "${{ secrets.BENCHER_API_KEY__CARGO_SLANG_V2 }}"
           GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}"
 
       - name: "Upload the PR's benchmarking data"
