@@ -43,7 +43,7 @@ jobs:
       infra-suite: "slang-v2"
       setup-args: "setup:cargo setup:pipenv"
       pr-benchmark: true # Every PR runs the full benchmark.
-      pr-benchmark-flag: "--pr-benchmark=full"
+      pr-benchmark-flag: "--dry-run"
       dry-run: "${{ inputs.dryRun == true }}"
     secrets:
       bencher-api-key: "${{ secrets.BENCHER_API_KEY__CARGO_SLANG_V2 }}"

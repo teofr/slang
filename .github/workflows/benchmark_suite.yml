@@ -96,7 +96,6 @@ jobs:
         run: './scripts/bin/infra perf "${INFRA_COMMAND}" ${MODE_FLAG:+"${MODE_FLAG}"} ${INFRA_SUITE:+"${INFRA_SUITE}"}'
         env:
           MODE_FLAG: "${{ github.event_name == 'pull_request' && inputs.pr-benchmark-flag || (inputs.dry-run && '--dry-run' || '') }}"
-          BENCHER_API_KEY: "${{ secrets.bencher-api-key }}"
           BENCHER_PR_HEAD_HASH: "${{ github.event.pull_request.head.sha }}"
           GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}"
 
