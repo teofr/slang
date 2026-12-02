@@ -78,12 +78,6 @@ pub(crate) fn run_bench(
     bench_env: &[(&str, &str)],
     test_runner: &str,
 ) {
-    assert!(
-        !(dry_run && pr_upload.is_some()),
-        "--dry-run and --pr-benchmark are mutually exclusive. \
-         PR benchmarks must upload to bencher for comparison."
-    );
-
     let testbed = if GitHub::is_running_in_ci() {
         "ci"
     } else {
@@ -154,7 +148,7 @@ pub(crate) fn run_bench(
         }
 
         // The base arm's report only serves as the head arm's baseline: nothing is posted for it.
-        if !matches!(pr_upload, PrUpload::Base) {
+        if !dry_run && !matches!(pr_upload, PrUpload::Base) {
             let github_token =
                 std::env::var("GITHUB_TOKEN").expect("GITHUB_TOKEN must be set for --pr-benchmark");
             command = command.property("--github-actions", &github_token);

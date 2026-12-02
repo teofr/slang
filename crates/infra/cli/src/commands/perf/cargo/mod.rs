@@ -18,12 +18,7 @@ pub struct CargoController {
     #[command(flatten)]
     dry_run: DryRun,
     /// Run as a PR benchmark, uploaded to the PR's bencher branches (see each mode).
-    #[arg(
-        long,
-        value_name = "MODE",
-        require_equals = true,
-        conflicts_with = "dry_run"
-    )]
+    #[arg(long, value_name = "MODE", require_equals = true)]
     pr_benchmark: Option<PrBenchmarkMode>,
     #[arg(long)]
     no_deps: bool,
