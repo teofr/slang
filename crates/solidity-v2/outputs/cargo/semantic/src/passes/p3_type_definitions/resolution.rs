@@ -76,7 +76,7 @@ impl Pass<'_> {
         &mut self,
         parameters: &ir::Parameters,
     ) -> Option<Vec<TypeId>> {
-        let mut parameter_types = Vec::new();
+        let mut parameter_types = Vec::with_capacity(parameters.len());
         for parameter in parameters.iter() {
             let parameter_type_id = self.binder.node_typing(parameter.id()).as_type_id()?;
             parameter_types.push(parameter_type_id);
