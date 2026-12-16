@@ -9474,6 +9474,14 @@ mod type_system {
         }
 
         #[test]
+        fn array_literal_value_option() -> Result<()> {
+            run(
+                "type_system/partially_applied_function_used_as_value",
+                "array_literal_value_option",
+            )
+        }
+
+        #[test]
         fn conditional_branch() -> Result<()> {
             run(
                 "type_system/partially_applied_function_used_as_value",
