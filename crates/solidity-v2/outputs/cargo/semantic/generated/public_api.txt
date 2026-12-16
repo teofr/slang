@@ -85,6 +85,8 @@ impl slang_solidity_v2_semantic::binder::Typing
 pub fn slang_solidity_v2_semantic::binder::Typing::as_type_id(&self) -> core::option::Option<slang_solidity_v2_semantic::types::TypeId>
 impl core::clone::Clone for slang_solidity_v2_semantic::binder::Typing
 pub fn slang_solidity_v2_semantic::binder::Typing::clone(&self) -> slang_solidity_v2_semantic::binder::Typing
+impl core::convert::From<alloc::vec::Vec<slang_solidity_v2_semantic::types::TypeId>> for slang_solidity_v2_semantic::binder::Typing
+pub fn slang_solidity_v2_semantic::binder::Typing::from(alloc::vec::Vec<slang_solidity_v2_semantic::types::TypeId>) -> Self
 impl core::fmt::Debug for slang_solidity_v2_semantic::binder::Typing
 pub fn slang_solidity_v2_semantic::binder::Typing::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct slang_solidity_v2_semantic::binder::Binder
@@ -93,16 +95,24 @@ pub fn slang_solidity_v2_semantic::binder::Binder::assembly_block_referenced_def
 pub fn slang_solidity_v2_semantic::binder::Binder::common_operand_typing(&self, slang_solidity_v2_common::nodes::NodeId) -> &slang_solidity_v2_semantic::binder::Typing
 pub fn slang_solidity_v2_semantic::binder::Binder::definitions(&self) -> &slang_solidity_v2_common::collections::aliases::Map<slang_solidity_v2_common::nodes::NodeId, slang_solidity_v2_semantic::binder::Definition>
 pub fn slang_solidity_v2_semantic::binder::Binder::enclosing_definition_node_id(&self, slang_solidity_v2_common::nodes::NodeId) -> core::option::Option<slang_solidity_v2_common::nodes::NodeId>
+pub fn slang_solidity_v2_semantic::binder::Binder::externalized_type_of_function(&self, &slang_solidity_v2_semantic::types::TypeRegistry, slang_solidity_v2_common::nodes::NodeId) -> core::option::Option<slang_solidity_v2_semantic::types::TypeId>
 pub fn slang_solidity_v2_semantic::binder::Binder::find_definition_by_id(&self, slang_solidity_v2_common::nodes::NodeId) -> core::option::Option<&slang_solidity_v2_semantic::binder::Definition>
 pub fn slang_solidity_v2_semantic::binder::Binder::find_definition_by_identifier_node_id(&self, slang_solidity_v2_common::nodes::NodeId) -> core::option::Option<&slang_solidity_v2_semantic::binder::Definition>
 pub fn slang_solidity_v2_semantic::binder::Binder::find_reference_by_identifier_node_id(&self, slang_solidity_v2_common::nodes::NodeId) -> core::option::Option<&slang_solidity_v2_semantic::binder::Reference>
-pub fn slang_solidity_v2_semantic::binder::Binder::get_linearised_bases(&self, slang_solidity_v2_common::nodes::NodeId) -> core::option::Option<&alloc::vec::Vec<slang_solidity_v2_common::nodes::NodeId>>
+pub fn slang_solidity_v2_semantic::binder::Binder::get_linearised_bases(&self, slang_solidity_v2_common::nodes::NodeId) -> &[slang_solidity_v2_common::nodes::NodeId]
+pub fn slang_solidity_v2_semantic::binder::Binder::get_parameters_for_definition(&self, slang_solidity_v2_common::nodes::NodeId) -> core::option::Option<&[slang_solidity_v2_semantic::binder::ParameterSlot]>
 pub fn slang_solidity_v2_semantic::binder::Binder::get_references_by_definition_id(&self, slang_solidity_v2_common::nodes::NodeId) -> alloc::vec::Vec<slang_solidity_v2_common::nodes::NodeId>
 pub fn slang_solidity_v2_semantic::binder::Binder::node_typing(&self, slang_solidity_v2_common::nodes::NodeId) -> &slang_solidity_v2_semantic::binder::Typing
 pub fn slang_solidity_v2_semantic::binder::Binder::references(&self) -> &slang_solidity_v2_common::collections::aliases::Map<slang_solidity_v2_common::nodes::NodeId, slang_solidity_v2_semantic::binder::Reference>
 pub fn slang_solidity_v2_semantic::binder::Binder::resolved_operator_function(&self, slang_solidity_v2_common::nodes::NodeId) -> core::option::Option<slang_solidity_v2_common::nodes::NodeId>
-impl core::default::Default for slang_solidity_v2_semantic::binder::Binder
-pub fn slang_solidity_v2_semantic::binder::Binder::default() -> slang_solidity_v2_semantic::binder::Binder
+pub struct slang_solidity_v2_semantic::binder::ParameterSlot
+impl slang_solidity_v2_semantic::binder::ParameterSlot
+pub fn slang_solidity_v2_semantic::binder::ParameterSlot::definition_id(&self) -> core::option::Option<slang_solidity_v2_common::nodes::NodeId>
+pub fn slang_solidity_v2_semantic::binder::ParameterSlot::name(&self) -> core::option::Option<&str>
+pub fn slang_solidity_v2_semantic::binder::ParameterSlot::node_id(&self) -> slang_solidity_v2_common::nodes::NodeId
+pub fn slang_solidity_v2_semantic::binder::ParameterSlot::type_id(&self) -> core::option::Option<slang_solidity_v2_semantic::types::TypeId>
+impl core::fmt::Debug for slang_solidity_v2_semantic::binder::ParameterSlot
+pub fn slang_solidity_v2_semantic::binder::ParameterSlot::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct slang_solidity_v2_semantic::binder::Reference
 pub slang_solidity_v2_semantic::binder::Reference::identifier: slang_solidity_v2_ir::ir::nodes::Identifier
 pub slang_solidity_v2_semantic::binder::Reference::resolution: slang_solidity_v2_semantic::binder::Resolution
@@ -110,6 +120,11 @@ impl slang_solidity_v2_semantic::binder::Reference
 pub fn slang_solidity_v2_semantic::binder::Reference::node_id(&self) -> slang_solidity_v2_common::nodes::NodeId
 impl core::fmt::Debug for slang_solidity_v2_semantic::binder::Reference
 pub fn slang_solidity_v2_semantic::binder::Reference::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct slang_solidity_v2_semantic::binder::StateVariableGetter
+pub slang_solidity_v2_semantic::binder::StateVariableGetter::return_parameters: alloc::vec::Vec<slang_solidity_v2_semantic::binder::ParameterSlot>
+pub slang_solidity_v2_semantic::binder::StateVariableGetter::type_id: slang_solidity_v2_semantic::types::TypeId
+impl core::fmt::Debug for slang_solidity_v2_semantic::binder::StateVariableGetter
+pub fn slang_solidity_v2_semantic::binder::StateVariableGetter::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub mod slang_solidity_v2_semantic::built_ins
 pub enum slang_solidity_v2_semantic::built_ins::InternalBuiltIn
 pub slang_solidity_v2_semantic::built_ins::InternalBuiltIn::Abi
@@ -145,6 +160,7 @@ pub slang_solidity_v2_semantic::built_ins::InternalBuiltIn::BlockPrevrandao
 pub slang_solidity_v2_semantic::built_ins::InternalBuiltIn::BlockSlotnum
 pub slang_solidity_v2_semantic::built_ins::InternalBuiltIn::BlockTimestamp
 pub slang_solidity_v2_semantic::built_ins::InternalBuiltIn::Blockhash
+pub slang_solidity_v2_semantic::built_ins::InternalBuiltIn::ByteArrayLength
 pub slang_solidity_v2_semantic::built_ins::InternalBuiltIn::BytesConcat
 pub slang_solidity_v2_semantic::built_ins::InternalBuiltIn::CallOptionGas
 pub slang_solidity_v2_semantic::built_ins::InternalBuiltIn::CallOptionSalt
@@ -370,7 +386,7 @@ pub fn slang_solidity_v2_semantic::context::SemanticContext::all_definitions(&se
 pub fn slang_solidity_v2_semantic::context::SemanticContext::all_references(&self) -> impl core::iter::traits::iterator::Iterator<Item = &slang_solidity_v2_semantic::binder::Reference> + use<'_>
 pub fn slang_solidity_v2_semantic::context::SemanticContext::binder(&self) -> &slang_solidity_v2_semantic::binder::Binder
 pub fn slang_solidity_v2_semantic::context::SemanticContext::build_from(slang_solidity_v2_common::versions::version::LanguageVersion, slang_solidity_v2_common::evm_targets::target::EvmTarget, &[impl slang_solidity_v2_semantic::context::SemanticFile], core::option::Option<&slang_solidity_v2_ir::ir::builder::node_id_generator::NodeKindHistogram>, &mut slang_solidity_v2_common::diagnostics::collection::DiagnosticCollection) -> Self
-pub fn slang_solidity_v2_semantic::context::SemanticContext::find_contract_by_name<'a, 'b>(&'a self, &'b str) -> impl core::iter::traits::iterator::Iterator<Item = slang_solidity_v2_ir::ir::nodes::ContractDefinition> + use<'a> where 'b: 'a
+pub fn slang_solidity_v2_semantic::context::SemanticContext::find_contract_by_name<'a, 'b>(&'a self, &'b str) -> impl core::iter::traits::iterator::Iterator<Item = &'a slang_solidity_v2_ir::ir::nodes::ContractDefinition> + use<'a, 'b>
 pub fn slang_solidity_v2_semantic::context::SemanticContext::types(&self) -> &slang_solidity_v2_semantic::types::TypeRegistry
 impl slang_solidity_v2_semantic::context::SemanticContext
 pub fn slang_solidity_v2_semantic::context::SemanticContext::contract_dependencies(&self) -> slang_solidity_v2_common::collections::aliases::SortedMap<slang_solidity_v2_common::nodes::NodeId, slang_solidity_v2_common::collections::aliases::SortedMap<slang_solidity_v2_common::nodes::NodeId, slang_solidity_v2_semantic::context::ContractReference>>
@@ -381,7 +397,7 @@ pub fn slang_solidity_v2_semantic::context::SemanticContext::linearised_errors(&
 pub fn slang_solidity_v2_semantic::context::SemanticContext::linearised_events(&self, slang_solidity_v2_common::nodes::NodeId) -> &[slang_solidity_v2_ir::ir::nodes::EventDefinition]
 pub fn slang_solidity_v2_semantic::context::SemanticContext::linearised_functions(&self, slang_solidity_v2_common::nodes::NodeId) -> &[slang_solidity_v2_ir::ir::nodes::FunctionDefinition]
 pub fn slang_solidity_v2_semantic::context::SemanticContext::linearised_state_variables(&self, slang_solidity_v2_common::nodes::NodeId) -> &[slang_solidity_v2_ir::ir::nodes::StateVariableDefinition]
-pub fn slang_solidity_v2_semantic::context::SemanticContext::resolve_reference_identifier_to_definition_id(&self, slang_solidity_v2_common::nodes::NodeId) -> core::option::Option<slang_solidity_v2_common::nodes::NodeId>
+pub fn slang_solidity_v2_semantic::context::SemanticContext::resolve_reference_identifier_to_definition(&self, slang_solidity_v2_common::nodes::NodeId) -> core::option::Option<&slang_solidity_v2_semantic::binder::Definition>
 pub fn slang_solidity_v2_semantic::context::SemanticContext::resolve_reference_identifier_to_immediate_definition_id(&self, slang_solidity_v2_common::nodes::NodeId) -> core::option::Option<slang_solidity_v2_common::nodes::NodeId>
 pub fn slang_solidity_v2_semantic::context::SemanticContext::storage_layout(&self, slang_solidity_v2_common::nodes::NodeId) -> core::option::Option<&[slang_solidity_v2_semantic::context::StateVariablePosition]>
 pub fn slang_solidity_v2_semantic::context::SemanticContext::storage_size_of_type_id(&self, slang_solidity_v2_semantic::types::TypeId) -> core::option::Option<slang_solidity_v2_semantic::context::StorageSize>
@@ -399,7 +415,7 @@ pub fn slang_solidity_v2_semantic::context::SemanticContext::write_type_abi_inte
 pub fn slang_solidity_v2_semantic::context::SemanticContext::write_type_abi_name(&self, slang_solidity_v2_semantic::types::TypeId, slang_solidity_v2_semantic::context::AbiTypeSpelling, &mut impl core::fmt::Write) -> core::result::Result<(), slang_solidity_v2_semantic::context::AbiNameError>
 pub fn slang_solidity_v2_semantic::context::SemanticContext::write_type_internal_name(&self, slang_solidity_v2_semantic::types::TypeId, &mut impl core::fmt::Write) -> core::fmt::Result
 impl slang_solidity_v2_semantic::context::SemanticContext
-pub fn slang_solidity_v2_semantic::context::SemanticContext::resolve_modifier(&self, slang_solidity_v2_common::nodes::NodeId, &slang_solidity_v2_ir::ir::nodes::ModifierInvocation) -> core::option::Option<&slang_solidity_v2_ir::ir::nodes::FunctionDefinition>
+pub fn slang_solidity_v2_semantic::context::SemanticContext::resolve_modifier(&self, slang_solidity_v2_common::nodes::NodeId, &slang_solidity_v2_ir::ir::nodes::ModifierInvocation) -> core::option::Option<&slang_solidity_v2_ir::ir::nodes::ModifierDefinition>
 pub fn slang_solidity_v2_semantic::context::SemanticContext::resolve_super<'a>(&'a self, slang_solidity_v2_common::nodes::NodeId, &'a slang_solidity_v2_ir::ir::nodes::FunctionDefinition, slang_solidity_v2_common::nodes::NodeId) -> core::option::Option<&'a slang_solidity_v2_ir::ir::nodes::FunctionDefinition>
 pub fn slang_solidity_v2_semantic::context::SemanticContext::resolve_virtual<'a>(&'a self, slang_solidity_v2_common::nodes::NodeId, &'a slang_solidity_v2_ir::ir::nodes::FunctionDefinition) -> core::option::Option<slang_solidity_v2_semantic::context::VirtualTarget<'a>>
 pub struct slang_solidity_v2_semantic::context::SourceUnitImport
@@ -472,6 +488,32 @@ pub fn slang_solidity_v2_semantic::types::literals::value_of_hex_string_literals
 pub fn slang_solidity_v2_semantic::types::literals::value_of_string_literals(&[slang_solidity_v2_ir::ir::nodes::StringLiteral]) -> alloc::vec::Vec<u8>
 pub fn slang_solidity_v2_semantic::types::literals::value_of_unicode_string_literals(&[slang_solidity_v2_ir::ir::nodes::UnicodeStringLiteral]) -> alloc::vec::Vec<u8>
 pub fn slang_solidity_v2_semantic::types::literals::yul_literal_value(&slang_solidity_v2_ir::ir::nodes::YulLiteral) -> core::option::Option<ruint::aliases::U256>
+pub enum slang_solidity_v2_semantic::types::CallMode
+pub slang_solidity_v2_semantic::types::CallMode::Delegate
+pub slang_solidity_v2_semantic::types::CallMode::Delegate::bound: bool
+pub slang_solidity_v2_semantic::types::CallMode::External
+pub slang_solidity_v2_semantic::types::CallMode::ExternalWithCallOptions
+pub slang_solidity_v2_semantic::types::CallMode::Internal
+pub slang_solidity_v2_semantic::types::CallMode::Internal::bound: bool
+impl slang_solidity_v2_semantic::types::CallMode
+pub fn slang_solidity_v2_semantic::types::CallMode::is_bound(self) -> bool
+pub fn slang_solidity_v2_semantic::types::CallMode::is_delegate(self) -> bool
+pub fn slang_solidity_v2_semantic::types::CallMode::is_external(self) -> bool
+pub fn slang_solidity_v2_semantic::types::CallMode::is_partially_applied(self) -> bool
+pub fn slang_solidity_v2_semantic::types::CallMode::unapplied(self) -> Self
+impl core::clone::Clone for slang_solidity_v2_semantic::types::CallMode
+pub fn slang_solidity_v2_semantic::types::CallMode::clone(&self) -> slang_solidity_v2_semantic::types::CallMode
+impl core::cmp::Eq for slang_solidity_v2_semantic::types::CallMode
+impl core::cmp::PartialEq for slang_solidity_v2_semantic::types::CallMode
+pub fn slang_solidity_v2_semantic::types::CallMode::eq(&self, &slang_solidity_v2_semantic::types::CallMode) -> bool
+impl core::convert::From<&slang_solidity_v2_ir::ir::nodes::FunctionVisibility> for slang_solidity_v2_semantic::types::CallMode
+pub fn slang_solidity_v2_semantic::types::CallMode::from(&slang_solidity_v2_ir::ir::nodes::FunctionVisibility) -> Self
+impl core::fmt::Debug for slang_solidity_v2_semantic::types::CallMode
+pub fn slang_solidity_v2_semantic::types::CallMode::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for slang_solidity_v2_semantic::types::CallMode
+pub fn slang_solidity_v2_semantic::types::CallMode::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for slang_solidity_v2_semantic::types::CallMode
+impl core::marker::StructuralPartialEq for slang_solidity_v2_semantic::types::CallMode
 pub enum slang_solidity_v2_semantic::types::DataLocation
 pub slang_solidity_v2_semantic::types::DataLocation::Calldata
 pub slang_solidity_v2_semantic::types::DataLocation::Inherited
@@ -510,24 +552,6 @@ impl core::hash::Hash for slang_solidity_v2_semantic::types::FunctionTypeMutabil
 pub fn slang_solidity_v2_semantic::types::FunctionTypeMutability::hash<__H: core::hash::Hasher>(&self, &mut __H)
 impl core::marker::Copy for slang_solidity_v2_semantic::types::FunctionTypeMutability
 impl core::marker::StructuralPartialEq for slang_solidity_v2_semantic::types::FunctionTypeMutability
-pub enum slang_solidity_v2_semantic::types::FunctionTypeVisibility
-pub slang_solidity_v2_semantic::types::FunctionTypeVisibility::External
-pub slang_solidity_v2_semantic::types::FunctionTypeVisibility::Internal
-pub slang_solidity_v2_semantic::types::FunctionTypeVisibility::Private
-pub slang_solidity_v2_semantic::types::FunctionTypeVisibility::Public
-impl core::clone::Clone for slang_solidity_v2_semantic::types::FunctionTypeVisibility
-pub fn slang_solidity_v2_semantic::types::FunctionTypeVisibility::clone(&self) -> slang_solidity_v2_semantic::types::FunctionTypeVisibility
-impl core::cmp::Eq for slang_solidity_v2_semantic::types::FunctionTypeVisibility
-impl core::cmp::PartialEq for slang_solidity_v2_semantic::types::FunctionTypeVisibility
-pub fn slang_solidity_v2_semantic::types::FunctionTypeVisibility::eq(&self, &slang_solidity_v2_semantic::types::FunctionTypeVisibility) -> bool
-impl core::convert::From<&slang_solidity_v2_ir::ir::nodes::FunctionVisibility> for slang_solidity_v2_semantic::types::FunctionTypeVisibility
-pub fn slang_solidity_v2_semantic::types::FunctionTypeVisibility::from(&slang_solidity_v2_ir::ir::nodes::FunctionVisibility) -> Self
-impl core::fmt::Debug for slang_solidity_v2_semantic::types::FunctionTypeVisibility
-pub fn slang_solidity_v2_semantic::types::FunctionTypeVisibility::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::hash::Hash for slang_solidity_v2_semantic::types::FunctionTypeVisibility
-pub fn slang_solidity_v2_semantic::types::FunctionTypeVisibility::hash<__H: core::hash::Hasher>(&self, &mut __H)
-impl core::marker::Copy for slang_solidity_v2_semantic::types::FunctionTypeVisibility
-impl core::marker::StructuralPartialEq for slang_solidity_v2_semantic::types::FunctionTypeVisibility
 pub enum slang_solidity_v2_semantic::types::LiteralKind
 pub slang_solidity_v2_semantic::types::LiteralKind::HexInteger
 pub slang_solidity_v2_semantic::types::LiteralKind::HexInteger::bytes: u32
@@ -594,7 +618,6 @@ pub slang_solidity_v2_semantic::types::Type::Tuple(slang_solidity_v2_semantic::t
 pub slang_solidity_v2_semantic::types::Type::UserDefinedValue(slang_solidity_v2_semantic::types::UserDefinedValueType)
 pub slang_solidity_v2_semantic::types::Type::UserMetaType(slang_solidity_v2_semantic::types::UserMetaType)
 impl slang_solidity_v2_semantic::types::Type
-pub fn slang_solidity_v2_semantic::types::Type::can_return_from_getter_directly(&self) -> bool
 pub fn slang_solidity_v2_semantic::types::Type::data_location(&self) -> core::option::Option<slang_solidity_v2_semantic::types::DataLocation>
 pub fn slang_solidity_v2_semantic::types::Type::is_contract_or_interface(&self) -> bool
 pub fn slang_solidity_v2_semantic::types::Type::is_inherited_location(&self) -> bool
@@ -630,6 +653,7 @@ impl core::fmt::Debug for slang_solidity_v2_semantic::types::AddressType
 pub fn slang_solidity_v2_semantic::types::AddressType::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::hash::Hash for slang_solidity_v2_semantic::types::AddressType
 pub fn slang_solidity_v2_semantic::types::AddressType::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for slang_solidity_v2_semantic::types::AddressType
 impl core::marker::StructuralPartialEq for slang_solidity_v2_semantic::types::AddressType
 pub struct slang_solidity_v2_semantic::types::ArraySliceType
 pub slang_solidity_v2_semantic::types::ArraySliceType::array_type_id: slang_solidity_v2_semantic::types::TypeId
@@ -667,6 +691,7 @@ impl core::fmt::Debug for slang_solidity_v2_semantic::types::ByteArrayType
 pub fn slang_solidity_v2_semantic::types::ByteArrayType::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::hash::Hash for slang_solidity_v2_semantic::types::ByteArrayType
 pub fn slang_solidity_v2_semantic::types::ByteArrayType::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for slang_solidity_v2_semantic::types::ByteArrayType
 impl core::marker::StructuralPartialEq for slang_solidity_v2_semantic::types::ByteArrayType
 pub struct slang_solidity_v2_semantic::types::BytesType
 pub slang_solidity_v2_semantic::types::BytesType::location: slang_solidity_v2_semantic::types::DataLocation
@@ -679,6 +704,7 @@ impl core::fmt::Debug for slang_solidity_v2_semantic::types::BytesType
 pub fn slang_solidity_v2_semantic::types::BytesType::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::hash::Hash for slang_solidity_v2_semantic::types::BytesType
 pub fn slang_solidity_v2_semantic::types::BytesType::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for slang_solidity_v2_semantic::types::BytesType
 impl core::marker::StructuralPartialEq for slang_solidity_v2_semantic::types::BytesType
 pub struct slang_solidity_v2_semantic::types::ContractType
 pub slang_solidity_v2_semantic::types::ContractType::definition_id: slang_solidity_v2_common::nodes::NodeId
@@ -741,6 +767,7 @@ impl core::fmt::Debug for slang_solidity_v2_semantic::types::FixedPointNumberTyp
 pub fn slang_solidity_v2_semantic::types::FixedPointNumberType::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::hash::Hash for slang_solidity_v2_semantic::types::FixedPointNumberType
 pub fn slang_solidity_v2_semantic::types::FixedPointNumberType::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for slang_solidity_v2_semantic::types::FixedPointNumberType
 impl core::marker::StructuralPartialEq for slang_solidity_v2_semantic::types::FixedPointNumberType
 pub struct slang_solidity_v2_semantic::types::FixedSizeArrayType
 pub slang_solidity_v2_semantic::types::FixedSizeArrayType::element_type: slang_solidity_v2_semantic::types::TypeId
@@ -757,15 +784,12 @@ impl core::hash::Hash for slang_solidity_v2_semantic::types::FixedSizeArrayType
 pub fn slang_solidity_v2_semantic::types::FixedSizeArrayType::hash<__H: core::hash::Hasher>(&self, &mut __H)
 impl core::marker::StructuralPartialEq for slang_solidity_v2_semantic::types::FixedSizeArrayType
 pub struct slang_solidity_v2_semantic::types::FunctionType
+pub slang_solidity_v2_semantic::types::FunctionType::call_mode: slang_solidity_v2_semantic::types::CallMode
 pub slang_solidity_v2_semantic::types::FunctionType::definition_id: core::option::Option<slang_solidity_v2_common::nodes::NodeId>
 pub slang_solidity_v2_semantic::types::FunctionType::implicit_receiver_type: core::option::Option<slang_solidity_v2_semantic::types::TypeId>
 pub slang_solidity_v2_semantic::types::FunctionType::mutability: slang_solidity_v2_semantic::types::FunctionTypeMutability
 pub slang_solidity_v2_semantic::types::FunctionType::parameter_types: alloc::vec::Vec<slang_solidity_v2_semantic::types::TypeId>
-pub slang_solidity_v2_semantic::types::FunctionType::partially_applied: bool
 pub slang_solidity_v2_semantic::types::FunctionType::return_type: slang_solidity_v2_semantic::types::TypeId
-pub slang_solidity_v2_semantic::types::FunctionType::visibility: slang_solidity_v2_semantic::types::FunctionTypeVisibility
-impl slang_solidity_v2_semantic::types::FunctionType
-pub fn slang_solidity_v2_semantic::types::FunctionType::is_externally_visible(&self) -> bool
 impl core::clone::Clone for slang_solidity_v2_semantic::types::FunctionType
 pub fn slang_solidity_v2_semantic::types::FunctionType::clone(&self) -> slang_solidity_v2_semantic::types::FunctionType
 impl core::cmp::Eq for slang_solidity_v2_semantic::types::FunctionType
@@ -788,6 +812,7 @@ impl core::fmt::Debug for slang_solidity_v2_semantic::types::IntegerType
 pub fn slang_solidity_v2_semantic::types::IntegerType::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::hash::Hash for slang_solidity_v2_semantic::types::IntegerType
 pub fn slang_solidity_v2_semantic::types::IntegerType::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for slang_solidity_v2_semantic::types::IntegerType
 impl core::marker::StructuralPartialEq for slang_solidity_v2_semantic::types::IntegerType
 pub struct slang_solidity_v2_semantic::types::InterfaceType
 pub slang_solidity_v2_semantic::types::InterfaceType::definition_id: slang_solidity_v2_common::nodes::NodeId
@@ -849,6 +874,7 @@ impl core::fmt::Debug for slang_solidity_v2_semantic::types::StringType
 pub fn slang_solidity_v2_semantic::types::StringType::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::hash::Hash for slang_solidity_v2_semantic::types::StringType
 pub fn slang_solidity_v2_semantic::types::StringType::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for slang_solidity_v2_semantic::types::StringType
 impl core::marker::StructuralPartialEq for slang_solidity_v2_semantic::types::StringType
 pub struct slang_solidity_v2_semantic::types::StructType
 pub slang_solidity_v2_semantic::types::StructType::definition_id: slang_solidity_v2_common::nodes::NodeId

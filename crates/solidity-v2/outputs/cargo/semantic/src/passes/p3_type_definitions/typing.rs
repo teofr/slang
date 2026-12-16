@@ -6,8 +6,8 @@ use super::Pass;
 use crate::binder::Definition;
 use crate::types::{
     AddressType, ArrayType, ContractType, DataLocation, EnumType, FixedSizeArrayType, FunctionType,
-    FunctionTypeMutability, FunctionTypeVisibility, InterfaceType, LibraryType, MappingType,
-    StringType, StructType, TupleType, Type, TypeId, UserDefinedValueType,
+    InterfaceType, LibraryType, MappingType, StringType, StructType, TupleType, Type, TypeId,
+    UserDefinedValueType,
 };
 
 impl Pass<'_> {
@@ -62,28 +62,10 @@ impl Pass<'_> {
                         location: data_location,
                     }))
                 }),
-                Definition::TypeParameter(_) => {
-                    unreachable!("type parameter names don't have a type")
-                }
                 Definition::UserDefinedValueType(_) => Some(self.types.register_type(
                     Type::UserDefinedValue(UserDefinedValueType { definition_id }),
                 )),
-
-                Definition::Constant(_)
-                | Definition::EnumMember(_)
-                | Definition::Error(_)
-                | Definition::Event(_)
-                | Definition::Function(_)
-                | Definition::Import(_)
-                | Definition::ImportedSymbol(_)
-                | Definition::Modifier(_)
-                | Definition::Parameter(_)
-                | Definition::StateVariable(_)
-                | Definition::StructMember(_)
-                | Definition::Variable(_)
-                | Definition::YulFunction(_)
-                | Definition::YulParameter(_)
-                | Definition::YulVariable(_) => None,
+                _ => unreachable!("a type name only resolves to a type"),
             }
         } else {
             None
@@ -158,30 +140,24 @@ impl Pass<'_> {
             implicit_receiver_type,
             parameter_types,
             return_type,
-            visibility: (&function_definition.attributes.visibility).into(),
             mutability: (&function_definition.attributes.mutability).into(),
-            partially_applied: false,
+            call_mode: (&function_definition.attributes.visibility).into(),
         })))
     }
 
-    /// Computes the type an externally visible function is dispatched through,
-    /// or `None` if it is never dispatched by selector. Only a `Regular`
-    /// function is: a constructor, fallback or receive carries no name to
-    /// select on.
-    pub(super) fn compute_externalized_type(
+    /// Registers the type an externally visible function is dispatched through,
+    /// if it is dispatched by selector at all. Only a `Regular` function is: a
+    /// constructor, fallback or receive carries no name to select on.
+    pub(super) fn externalize_selectable_function(
         &mut self,
         function_definition: &ir::FunctionDefinition,
         type_id: TypeId,
-    ) -> Option<TypeId> {
-        let Type::Function(function_type) = self.types.get_type_by_id(type_id) else {
-            unreachable!("function definition is not typed as a function");
-        };
-        if !function_type.is_externally_visible()
-            || !matches!(function_definition.kind, ir::FunctionKind::Regular)
+    ) {
+        if function_definition.is_externally_visible()
+            && matches!(function_definition.kind, ir::FunctionKind::Regular)
         {
-            return None;
+            self.types.externalize_function_type(type_id);
         }
-        Some(self.types.externalize_function_type(type_id))
     }
 
     /// Registers the `Storage` form of every struct member type reachable in
@@ -232,135 +208,6 @@ impl Pass<'_> {
         }
     }
 
-    /// Computes the type of the getter generated for a public state variable,
-    /// together with the struct members its return type is built from.
-    pub(super) fn compute_getter_type(
-        &mut self,
-        receiver_type_id: Option<TypeId>,
-        definition_id: NodeId,
-        type_id: TypeId,
-    ) -> Option<(TypeId, Vec<NodeId>)> {
-        let mut return_type = type_id;
-        let mut parameter_types = Vec::new();
-        let mut returned_member_ids = Vec::new();
-
-        loop {
-            match self.types.get_type_by_id(return_type) {
-                // scalar types
-                Type::Address(_)
-                | Type::Boolean
-                | Type::ByteArray(_)
-                | Type::Contract(_)
-                | Type::Enum(_)
-                | Type::FixedPointNumber(_)
-                | Type::Function(_)
-                | Type::Integer(_)
-                | Type::Interface(_)
-                | Type::UserDefinedValue(_) => break,
-
-                Type::Bytes(_) => {
-                    // getters will always return values in memory
-                    return_type = self.types.bytes_memory();
-                    break;
-                }
-                Type::String(_) => {
-                    // getters will always return values in memory
-                    return_type = self.types.string_memory();
-                    break;
-                }
-
-                Type::Struct(StructType { definition_id, .. }) => {
-                    // For structs the getter will return a tuple with all value
-                    // type and string/bytes fields, in declaration order. It
-                    // won't return nested mappings or arrays.
-                    // We iterate the struct's IR members directly: the struct
-                    // scope is a name->id map with no stable ordering, but the
-                    // getter's tuple must preserve the source field order.
-                    let Some(Definition::Struct(struct_definition)) =
-                        self.binder.find_definition_by_id(*definition_id)
-                    else {
-                        unreachable!("struct type does not refer to a struct definition");
-                    };
-                    let member_ids: Vec<NodeId> = struct_definition
-                        .ir_node
-                        .members
-                        .iter()
-                        .map(|member| member.id())
-                        .collect();
-                    let mut types = Vec::new();
-                    for member_id in member_ids {
-                        let Some(member_type_id) = self.binder.node_typing(member_id).as_type_id()
-                        else {
-                            // member type cannot be resolved
-                            return None;
-                        };
-                        let member_type = self.types.get_type_by_id(member_type_id);
-                        if !member_type.can_return_from_getter_directly() {
-                            continue;
-                        }
-                        let member_type_id = if member_type
-                            .data_location()
-                            .is_none_or(|location| location == DataLocation::Memory)
-                        {
-                            member_type_id
-                        } else {
-                            // Data location is always memory for getters, so we
-                            // need to override it if necessary
-                            let member_type = member_type.clone();
-                            self.types
-                                .register_type_with_data_location(member_type, DataLocation::Memory)
-                        };
-                        types.push(member_type_id);
-                        returned_member_ids.push(member_id);
-                    }
-                    return_type = match types.len() {
-                        0 => return None,
-                        1 => types[0],
-                        _ => self.types.register_type(Type::Tuple(TupleType { types })),
-                    };
-                    break;
-                }
-
-                // non-scalar types
-                Type::Array(ArrayType { element_type, .. })
-                | Type::FixedSizeArray(FixedSizeArrayType { element_type, .. }) => {
-                    return_type = *element_type;
-                    parameter_types.push(self.types.uint256());
-                }
-                Type::Mapping(MappingType {
-                    key_type_id,
-                    value_type_id,
-                }) => {
-                    return_type = *value_type_id;
-                    parameter_types.push(*key_type_id);
-                }
-
-                // invalid types
-                Type::Library(_)
-                | Type::ArraySlice(_)
-                | Type::Error(_)
-                | Type::Event(_)
-                | Type::Literal(_)
-                | Type::MetaType(_)
-                | Type::Tuple(_)
-                | Type::UserMetaType(_) => {
-                    unreachable!("cannot compute the getter type for {type_id:?}")
-                }
-            }
-        }
-
-        let getter_type = Type::Function(FunctionType {
-            definition_id: Some(definition_id),
-            implicit_receiver_type: receiver_type_id,
-            parameter_types,
-            return_type,
-            visibility: FunctionTypeVisibility::External,
-            mutability: FunctionTypeMutability::View,
-            partially_applied: false,
-        });
-        Some((self.types.register_type(getter_type), returned_member_ids))
-    }
-
     pub(super) fn visit_parameters(&mut self, parameters: &ir::Parameters) {
         for parameter in parameters.iter() {
             let type_id = self.resolve_type_name(
@@ -371,7 +218,12 @@ impl Pass<'_> {
         }
     }
 
-    pub(super) fn register_super_types(&mut self, type_id: TypeId, bases: &[NodeId]) {
+    pub(super) fn register_super_types(&mut self, type_id: TypeId, definition_id: NodeId) {
+        let bases = self.binder.get_linearised_bases(definition_id);
+        if bases.is_empty() {
+            return;
+        }
+
         // register super types in the type registry
         let super_types: Vec<_> = bases
             .iter()
@@ -391,6 +243,7 @@ impl Pass<'_> {
                 Some(self.types.register_type(base_type))
             })
             .collect();
+
         self.types.register_super_types(type_id, &super_types);
     }
 }

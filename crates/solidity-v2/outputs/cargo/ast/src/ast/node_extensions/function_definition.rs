@@ -1,23 +1,15 @@
-use slang_solidity_v2_semantic::binder;
-
 use super::super::{FunctionDefinitionStruct, Type};
 
-impl FunctionDefinitionStruct {
+impl<'a> FunctionDefinitionStruct<'a> {
     /// Returns the type this function is dispatched through — external
     /// visibility, with `calldata` locations changed to `memory` — or `None`
-    /// when nothing selects on it: an internal or private function, a modifier,
-    /// or a constructor, fallback or receive.
-    pub fn externalized_type(&self) -> Option<Type> {
-        let binder::Definition::Function(definition) = self
-            .semantic
+    /// when nothing selects on it: an internal or private function, or a
+    /// constructor, fallback or receive.
+    pub fn externalized_type(&self) -> Option<Type<'a>> {
+        let type_id = self
+            .semantic()
             .binder()
-            .find_definition_by_id(self.ir_node.id())?
-        else {
-            return None;
-        };
-        Some(Type::create(
-            definition.externalized_type_id?,
-            &self.semantic,
-        ))
+            .externalized_type_of_function(self.semantic().types(), self.ir_node().id())?;
+        Some(Type::create(type_id, self.semantic()))
     }
 }

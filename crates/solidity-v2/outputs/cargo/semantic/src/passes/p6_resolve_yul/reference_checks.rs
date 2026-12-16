@@ -14,15 +14,14 @@ use slang_solidity_v2_ir::ir::NodeIdentity;
 use super::Pass;
 use crate::binder::{Binder, Definition, Reference, Resolution, Typing};
 use crate::built_ins::InternalBuiltIn;
-use crate::types::{
-    ArrayType, BytesType, DataLocation, FunctionTypeVisibility, LiteralKind, StringType, Type,
-};
+use crate::types::{ArrayType, BytesType, DataLocation, LiteralKind, StringType, Type};
 
-// Whether a path is read or assigned to.
+// Whether a path is read, assigned to, or called.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum AccessKind {
     Read,
     Write,
+    Call,
 }
 
 // What the end of the chain from a referenced constant holds.
@@ -143,7 +142,7 @@ impl Pass<'_> {
                 }
             }
         } else if let Type::Function(function_type) = variable_type {
-            let is_external = function_type.visibility == FunctionTypeVisibility::External;
+            let is_external = function_type.call_mode.is_external();
             match suffix {
                 None => {
                     if is_external {

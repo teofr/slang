@@ -4,14 +4,16 @@ use slang_solidity_v2_common::nodes::NodeId;
 use slang_solidity_v2_ir::ir;
 use slang_solidity_v2_ir::ir::{NodeIdentity, TextRange};
 
-use crate::binder::{Binder, Scope, ScopeId};
+use crate::binder::{Binder, Definition, Scope, ScopeId};
 use crate::built_ins::BuiltInsResolver;
 use crate::context::{FileNodeMapper, SemanticFile};
 use crate::passes::common::{ScopeStack, node_location};
 use crate::types::TypeRegistry;
 
+mod arguments;
 mod conversions;
 mod disambiguation;
+mod members;
 mod resolution;
 mod typing;
 mod visitor;
@@ -101,9 +103,27 @@ impl<'a> Pass<'a> {
     }
 
     fn is_in_modifier_scope(&self) -> bool {
+        self.scope_stack.structural_scopes().any(|scope_id| {
+            let Scope::Signature(signature_scope) = self.binder.get_scope_by_id(scope_id) else {
+                return false;
+            };
+            matches!(
+                self.binder.find_definition_by_id(signature_scope.node_id),
+                Some(Definition::Modifier(_))
+            )
+        })
+    }
+
+    fn current_function_scope_id(&self) -> Option<ScopeId> {
         self.scope_stack
             .structural_scopes()
-            .any(|scope_id| matches!(self.binder.get_scope_by_id(scope_id), Scope::Modifier(_)))
+            .find(|scope_id| matches!(self.binder.get_scope_by_id(*scope_id), Scope::Function(_)))
+    }
+
+    /// The function definition the current function scope belongs to.
+    fn current_function_node_id(&self) -> Option<NodeId> {
+        let scope_id = self.current_function_scope_id()?;
+        Some(self.binder.get_scope_by_id(scope_id).node_id())
     }
 
     fn current_contract_scope_id(&self) -> Option<ScopeId> {

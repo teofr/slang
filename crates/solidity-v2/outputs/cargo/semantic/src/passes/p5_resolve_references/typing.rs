@@ -4,10 +4,12 @@ use slang_solidity_v2_common::diagnostics::kinds::resolution::{
     AmbiguousReference, MemberNotFound, NoMatchingCallableDeclaration,
 };
 use slang_solidity_v2_common::diagnostics::kinds::type_system::{
-    CannotCallViaContractTypeName, ExplicitConversionNotAllowed, ExpressionNotAValue,
-    ExpressionNotAnLValue, ExpressionNotCallable, IncompatibleConditionalBranches,
-    InvalidUtf8StringLiteral, LiteralTooLarge, NotAValueKind, PartiallyAppliedFunctionUsedAsValue,
-    WriteToConstant,
+    CalldataWriteKind, CannotCallViaContractTypeName, ExplicitConversionNotAllowed,
+    ExpressionNotAValue, ExpressionNotAnLValue, ExpressionNotCallable, ExpressionNotIndexable,
+    ExpressionNotSliceable, IncompatibleConditionalBranches, InvalidUtf8StringLiteral,
+    LiteralTooLarge, MissingIndex, NamedArgumentsInConversion, NotAValueKind,
+    PartiallyAppliedFunctionUsedAsValue, StringIndexAccess, WriteToCalldata, WriteToConstant,
+    WrongArgumentCountInConversion,
 };
 use slang_solidity_v2_common::nodes::NodeId;
 use slang_solidity_v2_ir::ir;
@@ -20,9 +22,9 @@ use crate::built_ins::{BuiltInCallError, InternalBuiltIn};
 use crate::context::FileNodeMapper;
 use crate::passes::common::node_location;
 use crate::types::{
-    AddressType, ArraySliceType, ArrayType, ContractType, ConversionError, DataLocation, ErrorType,
-    EventType, FixedSizeArrayType, FunctionType, FunctionTypeVisibility, IntegerType, LiteralKind,
-    MetaType, NoMobileType, Number, StringType, Type, TypeId, UserMetaType, literals,
+    AddressType, ArraySliceType, ArrayType, BytesType, ContractType, ConversionError, DataLocation,
+    ErrorType, EventType, FixedSizeArrayType, FunctionType, IntegerType, LiteralKind, MappingType,
+    MetaType, NoMobileType, Number, StringType, StructType, Type, TypeId, UserMetaType, literals,
 };
 
 impl Pass<'_> {
@@ -78,9 +80,7 @@ impl Pass<'_> {
     /// The type of `node` in a position that requires a value. On top of
     /// [`Self::check_type_of_value_or_type_name_expression`], an expression
     /// that denotes a type or a module is not a value either, and neither is a
-    /// tuple with a component that does.
-    // __SLANG_VALUE_TYPING__ keep the typings that denote a value in sync with
-    // the guard in `Self::check_lvalues_under`
+    /// tuple with a component that does, or with an omitted component.
     #[inline]
     pub(super) fn check_type_of_value_expression(
         &mut self,
@@ -89,12 +89,37 @@ impl Pass<'_> {
         // A tuple is typed even when its components name types, as the second
         // argument of `abi.decode` needs, so those are only rejected here. They
         // are looked for first, since a tuple with another component that
-        // failed has no type at all.
+        // failed has no type at all. An omitted component is already reported
+        // where it is written, so it is rejected silently.
+        if let ir::Expression::TupleExpression(tuple) = node
+            && (self.report_type_names_in_tuple(tuple) || tuple.has_omitted_component())
+        {
+            return None;
+        }
+        self.check_type_of_value_typing(node)
+    }
+
+    /// The type of the target of an assignment, which is a value position
+    /// where a tuple may omit components, eg. `(x, ) = f()`.
+    pub(super) fn check_type_of_assignment_target(
+        &mut self,
+        node: &ir::Expression,
+    ) -> Option<TypeId> {
         if let ir::Expression::TupleExpression(tuple) = node
             && self.report_type_names_in_tuple(tuple)
         {
             return None;
         }
+        self.check_type_of_value_typing(node)
+    }
+
+    /// The shared tail of [`Self::check_type_of_value_expression`] and
+    /// [`Self::check_type_of_assignment_target`], once a tuple's components
+    /// have been checked.
+    // __SLANG_VALUE_TYPING__ keep the typings that denote a value in sync with
+    // the guard in `Self::check_lvalues_under`
+    #[inline]
+    fn check_type_of_value_typing(&mut self, node: &ir::Expression) -> Option<TypeId> {
         let type_id = self.check_type_of_value_or_type_name_expression(node)?;
         if self.types.get_type_by_id(type_id).is_meta_type() {
             self.report_expression_not_a_value(node, NotAValueKind::TypeOrModule);
@@ -187,7 +212,7 @@ impl Pass<'_> {
         // Only an expression that typed as a value is judged: one that did not
         // is either unresolved or already reported as not a value.
         // __SLANG_VALUE_TYPING__ keep in sync with the typings
-        // `Self::check_type_of_value_expression` accepts. The two cannot share
+        // `Self::check_type_of_value_typing` accepts. The two cannot share
         // an accessor on `Typing`: this one only asks whether there is a value,
         // while that one also tells an unresolved typing, which reports
         // nothing, from one naming something that is not a value, which does.
@@ -202,16 +227,12 @@ impl Pass<'_> {
         match self.write_target_of(node) {
             WriteTarget::WritableLocation => {}
             WriteTarget::Constant => self.report_write_to_constant(node),
+            WriteTarget::Calldata(kind) => self.push_diagnostic(node, WriteToCalldata { kind }),
             WriteTarget::NotALocation => self.report_expression_not_an_lvalue(node),
         }
     }
 
     /// What `node`, in a position that is written to, denotes.
-    ///
-    /// A location that comes back [`WriteTarget::WritableLocation`] may still
-    /// be read-only for a reason of its own, which is not judged here.
-    // TODO(validation) SDR[1325,1071]: report writes to an element of a
-    // calldata array, and to a member of a calldata struct.
     fn write_target_of(&self, node: &ir::Expression) -> WriteTarget {
         match node {
             ir::Expression::Identifier(identifier) => {
@@ -224,8 +245,16 @@ impl Pass<'_> {
                 // there is no setter to write through. Qualified by the name of
                 // a base contract instead (`Base.x`), a state variable is the
                 // same location as its plain name.
-                if self.typing_is_contract_reference(operand_typing) {
+                if self.is_contract_value(operand_typing) {
                     return WriteTarget::NotALocation;
+                }
+                // A calldata struct is the read-only input of a call.
+                if let Some(Type::Struct(struct_type)) = operand_typing
+                    .as_type_id()
+                    .map(|type_id| self.types.get_type_by_id(type_id))
+                    && struct_type.location == DataLocation::Calldata
+                {
+                    return WriteTarget::Calldata(CalldataWriteKind::StructMember);
                 }
                 // Reaching a member through a type name rather than a value
                 // (`S.field`) is already a resolution failure, so there is
@@ -233,29 +262,35 @@ impl Pass<'_> {
                 self.write_target_of_reference(member_access.member.id())
             }
             ir::Expression::IndexAccessExpression(index_access) => {
-                // An element of an array or a mapping is a location in its
-                // own right. A single byte of a fixed-size byte array
-                // (`Type::ByteArray`) is deliberately left out: it is copied
-                // out of the word holding it, so it cannot be modified in
-                // place. So is a range index, which yields a slice: a
-                // read-only view of the array it comes from.
-                let indexes_a_location = !index_access.is_slice
-                    && self
-                        .raw_typing_of_expression(&index_access.operand)
-                        .as_type_id()
-                        .is_some_and(|type_id| {
-                            matches!(
-                                self.types.get_type_by_id(type_id),
-                                Type::Array(_)
-                                    | Type::FixedSizeArray(_)
-                                    | Type::Bytes(_)
-                                    | Type::Mapping(_)
-                            )
-                        });
-                if indexes_a_location {
-                    WriteTarget::WritableLocation
-                } else {
-                    WriteTarget::NotALocation
+                // A range index yields a slice: a read-only view of the array
+                // it comes from.
+                if index_access.is_slice {
+                    return WriteTarget::NotALocation;
+                }
+                let operand_type = self
+                    .raw_typing_of_expression(&index_access.operand)
+                    .as_type_id()
+                    .map(|type_id| self.types.get_type_by_id(type_id));
+                match operand_type {
+                    // An element of an array is a location in its own right,
+                    // unless the array is the read-only input of a call.
+                    Some(
+                        operand_type @ (Type::Array(_) | Type::FixedSizeArray(_) | Type::Bytes(_)),
+                    ) => {
+                        if operand_type.data_location() == Some(DataLocation::Calldata) {
+                            WriteTarget::Calldata(CalldataWriteKind::ArrayElement)
+                        } else {
+                            WriteTarget::WritableLocation
+                        }
+                    }
+                    // So is an element of a mapping, which only lives in
+                    // storage.
+                    Some(Type::Mapping(_)) => WriteTarget::WritableLocation,
+                    // A single byte of a fixed-size byte array
+                    // (`Type::ByteArray`) is deliberately left out: it is
+                    // copied out of the word holding it, so it cannot be
+                    // modified in place.
+                    _ => WriteTarget::NotALocation,
                 }
             }
             // `push()` appends an element and yields a reference to it, which
@@ -324,18 +359,6 @@ impl Pass<'_> {
         self.binder
             .find_reference_by_identifier_node_id(node_id)
             .map(|reference| &reference.resolution)
-    }
-
-    /// Checks that every argument in `arguments` is a value, for a call that
-    /// resolves no overloads and so has no use for their types: a modifier
-    /// invocation, a base-constructor call, or an inheritance specifier.
-    // TODO: eventually this function should be removed and replaced by calls to
-    // the argument collection function to later check that the arguments are of
-    // the appropriate type.
-    pub(super) fn check_positional_argument_values(&mut self, arguments: &ir::PositionalArguments) {
-        for argument in arguments.iter() {
-            self.check_type_of_value_expression(argument);
-        }
     }
 
     /// Reports `node` as naming something other than a value. Kept out of line
@@ -624,19 +647,122 @@ impl Pass<'_> {
         }
     }
 
-    /// Types a range index (`a[i:j]`) whose operand is the array `array_type_id`
-    /// in `location`. Only dynamically-sized calldata arrays can be sliced, so a
-    /// calldata operand yields a [`Type::ArraySlice`] wrapping it and anything
-    /// else is left unresolved.
-    pub(super) fn slice_typing(&mut self, array_type_id: TypeId, location: DataLocation) -> Typing {
-        if location == DataLocation::Calldata {
-            Typing::Resolved(
-                self.types
-                    .register_type(Type::ArraySlice(ArraySliceType { array_type_id })),
-            )
+    /// Types an index access (`a[i]`) whose operand is of `operand_type_id`. On
+    /// a type name it names an array type instead (eg. `uint[]` or `uint[3]`).
+    pub(super) fn typing_of_index_expression(
+        &mut self,
+        node: &ir::IndexAccessExpression,
+        operand_type_id: TypeId,
+    ) -> Typing {
+        match self.types.get_type_by_id(operand_type_id) {
+            // Only a type name can be indexed without an index.
+            Type::Array(_)
+            | Type::FixedSizeArray(_)
+            | Type::ByteArray(_)
+            | Type::Bytes(_)
+            | Type::Mapping(_)
+                if node.start.is_none() =>
+            {
+                self.push_diagnostic(node, MissingIndex);
+                Typing::Unresolved
+            }
+            // TODO(validation) SDR[58]: for fixed-size arrays, if the index is
+            // resolvable at compile time we should check for out-of-bounds
+            // accesses.
+            Type::Array(ArrayType { element_type, .. })
+            | Type::FixedSizeArray(FixedSizeArrayType { element_type, .. }) => {
+                Typing::Resolved(*element_type)
+            }
+            Type::ByteArray(_) | Type::Bytes(_) => Typing::Resolved(self.types.bytes1()),
+            Type::String(_) | Type::Literal(LiteralKind::String { .. }) => {
+                self.push_diagnostic(node, StringIndexAccess);
+                Typing::Unresolved
+            }
+            // Indexing a slice yields its array's element type.
+            Type::ArraySlice(ArraySliceType { array_type_id }) => {
+                match self.types.get_type_by_id(*array_type_id) {
+                    Type::Array(_) | Type::Bytes(_) if node.start.is_none() => {
+                        self.push_diagnostic(node, MissingIndex);
+                        Typing::Unresolved
+                    }
+                    Type::Array(ArrayType { element_type, .. }) => Typing::Resolved(*element_type),
+                    Type::Bytes(_) => Typing::Resolved(self.types.bytes1()),
+                    Type::String(_) => {
+                        self.push_diagnostic(node, StringIndexAccess);
+                        Typing::Unresolved
+                    }
+                    _ => Typing::Unresolved,
+                }
+            }
+            Type::Mapping(MappingType { value_type_id, .. }) => Typing::Resolved(*value_type_id),
+            // Indexing a meta-type creates the meta-type of an array, eg. the
+            // `uint[]` in `abi.decode(data, (uint[]))` or the fixed-size `uint[3]`.
+            Type::MetaType(MetaType {
+                type_id: element_type,
+            }) => self.typing_of_indexed_meta_type(*element_type, node.start.as_ref()),
+            // Indexing a user meta-type likewise creates the meta-type of an
+            // array (eg. `MyStruct[]`).
+            Type::UserMetaType(UserMetaType { definition_id }) => {
+                if let Some(operand_type) = self.type_of_definition(*definition_id) {
+                    let element_type = self.types.register_type(operand_type);
+                    self.typing_of_indexed_meta_type(element_type, node.start.as_ref())
+                } else {
+                    Typing::Unresolved
+                }
+            }
+            _ => {
+                self.push_diagnostic(&node.operand, ExpressionNotIndexable);
+                Typing::Unresolved
+            }
+        }
+    }
+
+    /// Types a range index (`a[i:j]`) whose operand is of `operand_type_id`.
+    /// Only dynamically-sized calldata arrays with fixed-size elements (and
+    /// slices of them) can be sliced, which yields a [`Type::ArraySlice`]
+    /// wrapping the array. Anything else, including a type name, is reported
+    /// and left unresolved.
+    pub(super) fn typing_of_slice_expression(
+        &mut self,
+        node: &ir::IndexAccessExpression,
+        operand_type_id: TypeId,
+    ) -> Typing {
+        let is_sliceable = match self.types.get_type_by_id(operand_type_id) {
+            // Re-slicing a slice yields the same slice type.
+            Type::ArraySlice(_) => return Typing::Resolved(operand_type_id),
+            Type::Array(ArrayType {
+                element_type,
+                location,
+            }) => *location == DataLocation::Calldata && self.is_fixed_size(*element_type),
+            Type::Bytes(BytesType { location }) | Type::String(StringType { location }) => {
+                *location == DataLocation::Calldata
+            }
+            _ => false,
+        };
+        if is_sliceable {
+            Typing::Resolved(self.types.register_type(Type::ArraySlice(ArraySliceType {
+                array_type_id: operand_type_id,
+            })))
         } else {
-            // TODO(validation) SDR[46]: slicing a non-calldata array is invalid.
+            self.push_diagnostic(&node.operand, ExpressionNotSliceable);
             Typing::Unresolved
+        }
+    }
+
+    /// Whether values of `type_id` have a fixed size: anything but a
+    /// dynamically-sized array, `bytes`, `string`, or a fixed-size array or
+    /// struct holding one of those.
+    fn is_fixed_size(&self, type_id: TypeId) -> bool {
+        match self.types.get_type_by_id(type_id) {
+            Type::Array(_) | Type::Bytes(_) | Type::String(_) => false,
+            Type::FixedSizeArray(FixedSizeArrayType { element_type, .. }) => {
+                self.is_fixed_size(*element_type)
+            }
+            Type::Struct(StructType { definition_id, .. }) => matches!(
+                self.binder.find_definition_by_id(*definition_id),
+                Some(Definition::Struct(definition)) if definition.is_fixed_size
+            ),
+            _ => true,
         }
     }
 
@@ -679,29 +805,42 @@ impl Pass<'_> {
         &mut self,
         array: &ir::ArrayExpression,
     ) -> Option<TypeId> {
-        let mut item_type_ids: Vec<TypeId> = Vec::with_capacity(array.items.len());
-        let mut all_typed = true;
-        // Every element is checked before the determining the array type, so
-        // one that has no type does not stop the rest from being checked (and
-        // reported).
-        for item in array.items.iter() {
-            // Every item needs a mobile type, so the reason one has none is
-            // reported here. The mobile type itself is discarded:
-            // `type_of_array_literal` unifies the raw item types, so that eg.
-            // the literal `0` in `[bytes2(0), 0]` still converts to `bytes2`.
-            if let Some(item_type_id) = self.check_type_of_value_expression(item)
-                && self.check_mobile_type(item, item_type_id).is_some()
-            {
-                item_type_ids.push(item_type_id);
-            } else {
-                all_typed = false;
-            }
+        // The element type is folded item by item.
+        // It becomes `None` once an item fails its checks or cannot be unified,
+        // and stays so. Every later item is still checked, so its problems are
+        // reported too, but it's not unified.
+        let (first, rest) = array.items.split_first()?;
+        let mut element_type = self
+            .check_array_literal_item(first)
+            .map(|(_, mobile_type_id)| mobile_type_id);
+
+        for item in rest {
+            let item_types = self.check_array_literal_item(item);
+            element_type = match (element_type, item_types) {
+                (Some(element_type), Some((item_type_id, item_mobile_type_id))) => {
+                    if self
+                        .types
+                        .implicitly_convertible_to(item_type_id, element_type)
+                    {
+                        // If the item type can be converted to the element type, the element type is unchanged.
+                        Some(element_type)
+                    } else if self
+                        .types
+                        .implicitly_convertible_to(element_type, item_mobile_type_id)
+                    {
+                        // If the element type can be converted to the item mobile type, the element type is lifted.
+                        Some(item_mobile_type_id)
+                    } else {
+                        // If neither type can be converted to the other, the array literal is ill-typed, and later
+                        // items are not unified.
+                        // TODO(validation) SDR[1741,1353]: types are not compatible
+                        None
+                    }
+                }
+                _ => None,
+            };
         }
-        if !all_typed {
-            // Some array element failed to type as a value
-            return None;
-        }
-        let element_type = self.types.type_of_array_literal(&item_type_ids)?;
+        let element_type = element_type?;
         // The elements of an array literal live in memory too, wherever they came from.
         Some(self.types.register_type_with_data_location(
             Type::FixedSizeArray(FixedSizeArrayType {
@@ -711,6 +850,18 @@ impl Pass<'_> {
             }),
             DataLocation::Memory,
         ))
+    }
+
+    /// The type and the mobile type of one item of an array literal, reporting
+    /// why it has none.
+    fn check_array_literal_item(&mut self, item: &ir::Expression) -> Option<(TypeId, TypeId)> {
+        let type_id = self.check_type_of_value_expression(item)?;
+        let mobile_type_id = self.check_mobile_type(item, type_id)?;
+        if !self.types.get_type_by_id(type_id).can_be_array_element() {
+            // TODO(validation) SDR[750]: Error if the element type can't be an array element
+            return None;
+        }
+        Some((type_id, mobile_type_id))
     }
 
     pub(super) fn type_of_left_typed_binary_operator_expression<F>(
@@ -767,56 +918,10 @@ impl Pass<'_> {
                         type_ids.push(type_id);
                     }
                 }
-                Typing::Undetermined(type_ids)
+                // This is `Unresolved` if none of them is typed, eg. the overrides of a modifier
+                Typing::from(type_ids)
             }
         }
-    }
-
-    pub(super) fn typing_is_contract_reference(&self, typing: &Typing) -> bool {
-        match typing {
-            Typing::This(type_id) | Typing::Resolved(type_id) => matches!(
-                self.types.get_type_by_id(*type_id),
-                Type::Contract(_) | Type::Interface(_)
-            ),
-            _ => false,
-        }
-    }
-
-    pub(super) fn typing_of_resolution_as_contract_member(
-        &mut self,
-        resolution: &Resolution,
-    ) -> Typing {
-        // Check if the target is a state variable with a getter or a function
-        // with an externalized type; the member is accessed through that type.
-        if let Resolution::Definition(definition_id) = resolution
-            && let Some(member_type_id) =
-                match self.binder.find_definition_by_id(*definition_id).unwrap() {
-                    Definition::StateVariable(state_var_definition) => {
-                        state_var_definition.getter_type_id
-                    }
-                    Definition::Function(function_definition) => {
-                        function_definition.externalized_type_id
-                    }
-                    _ => None,
-                }
-        {
-            return Typing::Resolved(member_type_id);
-        }
-
-        let mut typing = self.typing_of_resolution(resolution);
-
-        // If the resolved type is a function and the operand is either
-        // `this` or something of an address type, the function is being
-        // used as an external function: change the expression typing to
-        // indicate the external access.
-        if let Some(type_id) = typing.as_type_id()
-            && let Type::Function(function_type) = self.types.get_type_by_id(type_id)
-            && function_type.is_externally_visible()
-        {
-            typing = Typing::Resolved(self.types.externalize_function_type(type_id));
-        }
-
-        typing
     }
 
     /// Whether `contract_id` is accessed from a scope that neither is it nor
@@ -829,7 +934,7 @@ impl Pass<'_> {
         !self
             .binder
             .get_linearised_bases(current_contract_id)
-            .is_some_and(|bases| bases.contains(&contract_id))
+            .contains(&contract_id)
     }
 
     /// Returns the typing of the *receiver* of a call — the operand of the
@@ -852,97 +957,19 @@ impl Pass<'_> {
         }
     }
 
-    /// Adjusts the type of a member reached through a member access whose
-    /// operand types as `operand_typing`:
-    /// - reference types with an "inherited" data location take the operand's
-    ///   location;
-    /// - functions attached via `using for` bind the receiver as their first
-    ///   argument, producing a partially applied function;
-    /// - function declarations that are not callable through the operand's
-    ///   contract/interface type name become the user meta type of their
-    ///   definition.
-    pub(super) fn adjust_member_access_type_for_operand(
-        &mut self,
-        type_id: TypeId,
-        operand_typing: &Typing,
-    ) -> TypeId {
-        let type_ = self.types.get_type_by_id(type_id);
-
-        if type_.is_inherited_location() {
-            if let Some(operand_location) = operand_typing
-                .as_type_id()
-                .and_then(|type_id| self.types.get_type_by_id(type_id).data_location())
-            {
-                let type_ = type_.clone();
-                return self
-                    .types
-                    .register_type_with_data_location(type_, operand_location);
-            }
-        } else if let Type::Function(function_type) = type_
-            && let Some(receiver_type_id) = operand_typing.as_type_id()
-        {
-            if function_type.implicit_receiver_type.is_none()
-                && function_type.parameter_types.first().is_some_and(|first| {
-                    self.types.implicitly_convertible_to_for_call(
-                        receiver_type_id,
-                        *first,
-                        function_type.is_externally_visible(),
-                    )
-                })
-            {
-                return self
-                    .types
-                    .partially_apply_function_type(function_type.clone());
-            }
-
-            if let Some(declaration_type_id) = self.as_foreign_function_declaration_type(
-                receiver_type_id,
-                function_type.definition_id,
-                function_type.visibility,
-            ) {
-                return declaration_type_id;
-            }
-        }
-        type_id
-    }
-
-    /// Returns the user meta type of a function's definition when reaching the
-    /// function through a contract/interface *type name* (eg. `C.g`) makes it
-    /// a non-callable declaration with no mobile type: external functions
-    /// always, and public functions of a *foreign* contract. Internal/private
-    /// functions reached the same way stay normal callables (qualified base
-    /// calls), as do members of library type names (`L.f`).
-    fn as_foreign_function_declaration_type(
-        &mut self,
-        receiver_type_id: TypeId,
-        function_definition_id: Option<NodeId>,
-        visibility: FunctionTypeVisibility,
-    ) -> Option<TypeId> {
-        let Type::UserMetaType(UserMetaType { definition_id }) =
-            self.types.get_type_by_id(receiver_type_id)
-        else {
-            return None;
-        };
-        if !matches!(
-            self.binder.find_definition_by_id(*definition_id),
-            Some(Definition::Contract(_) | Definition::Interface(_))
-        ) {
-            return None;
-        }
-
-        let is_foreign_and_visible = match visibility {
-            FunctionTypeVisibility::External => true,
-            FunctionTypeVisibility::Public => self.is_foreign_contract(*definition_id),
-            FunctionTypeVisibility::Internal | FunctionTypeVisibility::Private => false,
-        };
-        if !is_foreign_and_visible {
-            return None;
-        }
-
-        let definition_id = function_definition_id?;
-        Some(
-            self.types
-                .register_type(Type::UserMetaType(UserMetaType { definition_id })),
+    /// Whether `definition_id` is a library function that is called by a
+    /// delegate call when reached through its library or bound by a `using`
+    /// directive: one declared `public` or `external`.
+    pub(super) fn is_delegate_called_library_function(&self, definition_id: NodeId) -> bool {
+        matches!(
+            self.binder.find_definition_by_id(definition_id),
+            Some(Definition::Function(function_definition))
+                if function_definition.ir_node.is_externally_visible()
+        ) && matches!(
+            self.binder
+                .enclosing_definition_node_id(definition_id)
+                .and_then(|library_id| self.binder.find_definition_by_id(library_id)),
+            Some(Definition::Library(_))
         )
     }
 
@@ -975,6 +1002,17 @@ impl Pass<'_> {
             }
         }
         Typing::Resolved(type_id)
+    }
+
+    /// Reports an explicit conversion that is not given exactly one argument.
+    fn check_conversion_argument_count(
+        &mut self,
+        node: &ir::FunctionCallExpression,
+        arguments: &[ir::Expression],
+    ) {
+        if arguments.len() != 1 {
+            self.push_diagnostic(node, WrongArgumentCountInConversion);
+        }
     }
 
     /// Collects the types of `arguments`, each of which is a value position.
@@ -1054,27 +1092,32 @@ impl Pass<'_> {
                     // or a dynamic `bytes`/`string` (`new bytes(n)`), yielding a
                     // value of that type.
                     Type::Array(_) | Type::Contract(_) | Type::Bytes(_) | Type::String(_) => {
+                        self.check_positional_arguments_of_creation(
+                            node,
+                            type_id,
+                            arguments,
+                            argument_types.as_deref(),
+                        );
                         Typing::Resolved(type_id)
                     }
                     _ => Typing::Unresolved,
                 }
             }
             Typing::BuiltIn(built_in) => {
-                match self
-                    .built_ins_resolver()
-                    .type_of_function_call(&built_in, argument_types.as_deref())
-                {
-                    Ok(type_id) => Typing::Resolved(type_id),
-                    Err(error) => {
-                        self.report_built_in_call_error(node, error);
-                        Typing::Unresolved
-                    }
-                }
+                self.check_positional_arguments_of_built_in_call(
+                    node,
+                    &built_in,
+                    arguments,
+                    argument_types.as_deref(),
+                );
+                self.typing_of_built_in_call(node, &built_in, argument_types.as_deref())
             }
             Typing::Resolved(type_id) => self.typing_of_type_called_with_positional_arguments(
                 node,
                 type_id,
+                arguments,
                 argument_types.as_deref(),
+                false,
             ),
             Typing::Undetermined(type_ids) => {
                 // No overload can accept an argument that has no type, so the
@@ -1097,10 +1140,13 @@ impl Pass<'_> {
                     // when calling it turns out to be invalid
                     self.fixup_operand_expression(&node.operand, candidate_type_id);
 
+                    // The selected overload already accepts the arguments.
                     self.typing_of_type_called_with_positional_arguments(
                         node,
                         candidate_type_id,
+                        arguments,
                         Some(&argument_types),
+                        true,
                     )
                 } else {
                     Typing::Unresolved
@@ -1148,32 +1194,36 @@ impl Pass<'_> {
     /// construction), and the user meta type of a function is a non-callable
     /// declaration reached through a contract/interface type name.
     /// `argument_types` remains optional because there are cascading
-    /// diagnostics that are worth reporting regardless.
+    /// diagnostics that are worth reporting regardless. `skip_arguments_check`
+    /// is set when the arguments are already known to be accepted, eg. after
+    /// selecting an overload by them.
     fn typing_of_type_called_with_positional_arguments(
         &mut self,
         node: &ir::FunctionCallExpression,
         type_id: TypeId,
+        arguments: &[ir::Expression],
         argument_types: Option<&[TypeId]>,
+        skip_arguments_check: bool,
     ) -> Typing {
         match self.types.get_type_by_id(type_id) {
-            Type::Function(FunctionType {
-                definition_id,
-                return_type,
-                ..
-            }) => {
-                let (definition_id, return_type) = (*definition_id, *return_type);
-                if self.is_modifier_definition(definition_id) {
-                    self.report_operand_not_callable(node);
-                    Typing::Unresolved
-                } else {
-                    Typing::Resolved(return_type)
+            Type::Function(FunctionType { return_type, .. }) => {
+                let return_type = *return_type;
+                if !skip_arguments_check {
+                    self.check_positional_arguments_of_function_call(
+                        node,
+                        type_id,
+                        arguments,
+                        argument_types,
+                    );
                 }
+                Typing::Resolved(return_type)
             }
             Type::MetaType(MetaType {
                 type_id: target_type_id,
             }) => {
                 // This is an explicit cast to the (meta-)type, eg. `uint(x)`.
                 let target_type_id = *target_type_id;
+                self.check_conversion_argument_count(node, arguments);
                 if let Some([argument_type_id]) = argument_types {
                     self.typing_of_cast(node, *argument_type_id, target_type_id)
                 } else {
@@ -1187,7 +1237,7 @@ impl Pass<'_> {
                 let definition_id = *definition_id;
                 match self.binder.find_definition_by_id(definition_id) {
                     Some(definition) if definition.is_type_conversion_target() => {
-                        // TODO(validation) SDR[868]: only one argument expected
+                        self.check_conversion_argument_count(node, arguments);
                         let type_id = self.type_id_of_type_definition(definition_id);
                         if let Some([argument_type_id]) = argument_types {
                             self.typing_of_cast(node, *argument_type_id, type_id)
@@ -1196,12 +1246,24 @@ impl Pass<'_> {
                         }
                     }
                     Some(Definition::Struct(_)) => {
+                        self.check_positional_arguments_of_struct_construction(
+                            node,
+                            definition_id,
+                            arguments,
+                            argument_types,
+                        );
                         Typing::Resolved(self.type_id_of_type_definition(definition_id))
                     }
                     Some(Definition::Error(_)) => {
                         // TODO(validation): an error instance is only valid in
                         // a `revert` statement or as the second parameter of a
                         // `require`/`assert`. See SDR[1504]
+                        self.check_positional_arguments_of_event_or_error(
+                            node,
+                            definition_id,
+                            arguments,
+                            argument_types,
+                        );
                         let type_id = self
                             .types
                             .register_type(Type::Error(ErrorType { definition_id }));
@@ -1210,6 +1272,12 @@ impl Pass<'_> {
                     Some(Definition::Event(_)) => {
                         // TODO(validation) SDR[950]: an event invocation has
                         // to be prefixed by `emit`.
+                        self.check_positional_arguments_of_event_or_error(
+                            node,
+                            definition_id,
+                            arguments,
+                            argument_types,
+                        );
                         let type_id = self
                             .types
                             .register_type(Type::Event(EventType { definition_id }));
@@ -1282,19 +1350,23 @@ impl Pass<'_> {
                 self.report_operand_not_callable(node);
                 (Typing::Unresolved, None)
             }
-            Typing::Resolved(type_id) => {
-                self.typing_of_type_called_with_named_arguments(node, type_id)
-            }
+            Typing::Resolved(type_id) => self.typing_of_type_called_with_named_arguments(
+                node,
+                type_id,
+                arguments,
+                argument_types.as_deref(),
+                false,
+            ),
             Typing::Undetermined(type_ids) => {
                 // As in the positional form, an argument without a type cannot
                 // select an overload, and reporting the call would only cascade.
-                match argument_types {
+                match argument_types.as_deref() {
                     None => (Typing::Unresolved, None),
                     Some(argument_types) => {
                         let receiver_type_id = self.type_id_of_value_receiver(&node.operand);
                         let overload_match = self.lookup_function_matching_named_arguments(
                             &type_ids,
-                            &argument_types,
+                            argument_types,
                             receiver_type_id,
                         );
                         let candidate = self.select_overload(&node.operand, overload_match);
@@ -1304,7 +1376,14 @@ impl Pass<'_> {
                             // even when calling it turns out to be invalid
                             self.fixup_operand_expression(&node.operand, candidate_type_id);
 
-                            self.typing_of_type_called_with_named_arguments(node, candidate_type_id)
+                            // The selected overload already accepts the arguments.
+                            self.typing_of_type_called_with_named_arguments(
+                                node,
+                                candidate_type_id,
+                                arguments,
+                                Some(argument_types),
+                                true,
+                            )
                         } else {
                             (Typing::Unresolved, None)
                         }
@@ -1312,18 +1391,36 @@ impl Pass<'_> {
                 }
             }
             Typing::NewExpression(type_id) => {
-                if let Type::Contract(ContractType { definition_id }) =
-                    self.types.get_type_by_id(type_id)
-                {
-                    (Typing::Resolved(type_id), Some(*definition_id))
-                } else {
-                    // only contracts can be created with `new`
-                    (Typing::Unresolved, None)
-                }
+                // The arguments of a contract creation name the parameters of
+                // its constructor; those of any other creation name nothing.
+                let (typing, definition_id) = match self.types.get_type_by_id(type_id) {
+                    Type::Contract(ContractType { definition_id }) => {
+                        (Typing::Resolved(type_id), Some(*definition_id))
+                    }
+                    // only contracts can be created with `new` and named
+                    // arguments
+                    _ => (Typing::Unresolved, None),
+                };
+                self.check_named_arguments_of_creation(
+                    node,
+                    type_id,
+                    arguments,
+                    argument_types.as_deref(),
+                );
+                (typing, definition_id)
             }
-            Typing::BuiltIn(_) => {
-                // built-ins cannot be called with named arguments
-                (Typing::Unresolved, None)
+            Typing::BuiltIn(built_in) => {
+                self.check_named_arguments_of_built_in_call(node, &built_in, arguments);
+                // NOTE: the parameters of a built-in have no names, so named
+                // arguments are not supported. For compatibility with solc, an
+                // empty `{}` is still typed, as the same call without
+                // arguments.
+                let typing = if arguments.is_empty() {
+                    self.typing_of_built_in_call(node, &built_in, Some(&[]))
+                } else {
+                    Typing::Unresolved
+                };
+                (typing, None)
             }
         };
 
@@ -1339,12 +1436,17 @@ impl Pass<'_> {
     /// and error constructions are callable this way; the user meta types of a
     /// function and of an event are non-callable declarations, reached through
     /// a contract/interface type name and outside an `emit` statement
-    /// respectively. Anything else, including a modifier and the alias of an
-    /// imported file, is not callable at all.
+    /// respectively. Anything else, including the alias of an imported file, is
+    /// not callable at all. `skip_arguments_check` is set when the arguments
+    /// are already known to be accepted, eg. after selecting an overload by
+    /// them.
     fn typing_of_type_called_with_named_arguments(
         &mut self,
         node: &ir::FunctionCallExpression,
         type_id: TypeId,
+        arguments: &[ir::NamedArgument],
+        argument_types: Option<&[(&str, TypeId)]>,
+        skip_arguments_check: bool,
     ) -> (Typing, Option<NodeId>) {
         match self.types.get_type_by_id(type_id) {
             Type::Function(FunctionType {
@@ -1353,17 +1455,19 @@ impl Pass<'_> {
                 ..
             }) => {
                 let (definition_id, return_type) = (*definition_id, *return_type);
-                if self.is_modifier_definition(definition_id) {
-                    self.report_operand_not_callable(node);
-                    // The definition is still returned so the argument names
-                    // resolve against the modifier's parameters.
-                    (Typing::Unresolved, definition_id)
-                } else {
-                    (Typing::Resolved(return_type), definition_id)
+                if !skip_arguments_check {
+                    self.check_named_arguments_of_function_call(
+                        node,
+                        type_id,
+                        arguments,
+                        argument_types,
+                    );
                 }
+                (Typing::Resolved(return_type), definition_id)
             }
             Type::MetaType(_) => {
-                // This is a cast to the given type and is not valid with named arguments
+                // A cast to the given type, which takes no named arguments.
+                self.push_diagnostic(node, NamedArgumentsInConversion);
                 (Typing::Unresolved, None)
             }
             Type::UserMetaType(UserMetaType { definition_id }) => {
@@ -1372,8 +1476,20 @@ impl Pass<'_> {
                 // of such struct in memory
                 let definition_id = *definition_id;
                 match self.binder.find_definition_by_id(definition_id) {
+                    Some(definition) if definition.is_type_conversion_target() => {
+                        // A cast to the type of the definition, which takes no
+                        // named arguments.
+                        self.push_diagnostic(node, NamedArgumentsInConversion);
+                        (Typing::Unresolved, None)
+                    }
                     Some(Definition::Struct(_)) => {
                         // struct construction
+                        self.check_named_arguments_of_struct_construction(
+                            node,
+                            definition_id,
+                            arguments,
+                            argument_types,
+                        );
                         let type_id = self.type_id_of_type_definition(definition_id);
                         (Typing::Resolved(type_id), Some(definition_id))
                     }
@@ -1382,6 +1498,12 @@ impl Pass<'_> {
                         // TODO(validation): an error instance is only valid in
                         // a `revert` statement or as the second parameter of a
                         // `require`/`assert`
+                        self.check_named_arguments_of_event_or_error(
+                            node,
+                            definition_id,
+                            arguments,
+                            argument_types,
+                        );
                         let type_id = self
                             .types
                             .register_type(Type::Error(ErrorType { definition_id }));
@@ -1391,6 +1513,12 @@ impl Pass<'_> {
                         // TODO(validation) SDR[950]: an event invocation has to
                         // be prefixed by `emit` so this type is not valid in
                         // any other position.
+                        self.check_named_arguments_of_event_or_error(
+                            node,
+                            definition_id,
+                            arguments,
+                            argument_types,
+                        );
                         let type_id = self
                             .types
                             .register_type(Type::Event(EventType { definition_id }));
@@ -1434,10 +1562,30 @@ impl Pass<'_> {
         self.diagnostics.push(file_id, range, ExpressionNotCallable);
     }
 
+    /// Types a call to `built_in` with positional `argument_types`, reporting
+    /// the call if it produces no result type.
+    fn typing_of_built_in_call(
+        &mut self,
+        node: &ir::FunctionCallExpression,
+        built_in: &InternalBuiltIn,
+        argument_types: Option<&[TypeId]>,
+    ) -> Typing {
+        match self
+            .built_ins_resolver()
+            .type_of_function_call(built_in, argument_types)
+        {
+            Ok(type_id) => Typing::Resolved(type_id),
+            Err(error) => {
+                self.report_built_in_call_error(node, error);
+                Typing::Unresolved
+            }
+        }
+    }
+
     /// Reports a built-in call that produced no result type, at the call site.
-    /// The failures that carry no diagnostic are silent by design: either the
-    /// check is not implemented yet, or what the call depends on already
-    /// reported its own failure.
+    /// The failures that carry no diagnostic are silent by design: the
+    /// arguments, or what the call depends on, already reported their own
+    /// failure.
     fn report_built_in_call_error(
         &mut self,
         node: &ir::FunctionCallExpression,
@@ -1445,17 +1593,91 @@ impl Pass<'_> {
     ) {
         match error {
             BuiltInCallError::Diagnostic(kind) => self.push_diagnostic(node, kind),
-            BuiltInCallError::NotReportedYet | BuiltInCallError::UnresolvedDependency => {}
+            BuiltInCallError::InvalidArguments | BuiltInCallError::UnresolvedDependency => {}
         }
     }
 
-    /// Whether `definition_id` is a modifier. A modifier has a function type so
-    /// that its invocation can be checked against its parameters, but it is not
-    /// callable from an expression.
-    fn is_modifier_definition(&self, definition_id: Option<NodeId>) -> bool {
-        definition_id
-            .and_then(|definition_id| self.binder.find_definition_by_id(definition_id))
-            .is_some_and(|definition| matches!(definition, Definition::Modifier(_)))
+    /// Whether `resolution` names a modifier, or the overrides of one. A
+    /// modifier is not a value, so a reference to one is unresolved, and only a
+    /// function header can make one: check only unresolved references.
+    pub(super) fn resolves_to_modifier(&self, resolution: &Resolution) -> bool {
+        let is_modifier = |definition_id: &NodeId| {
+            matches!(
+                self.binder.find_definition_by_id(*definition_id),
+                Some(Definition::Modifier(_))
+            )
+        };
+        match resolution {
+            Resolution::Definition(definition_id) => is_modifier(definition_id),
+            Resolution::Ambiguous(definition_ids) => definition_ids.iter().all(is_modifier),
+            Resolution::BuiltIn(_) | Resolution::Unresolved => false,
+        }
+    }
+
+    /// Whether `definition_id` is an event.
+    pub(super) fn is_event_definition(&self, definition_id: NodeId) -> bool {
+        matches!(
+            self.binder.find_definition_by_id(definition_id),
+            Some(Definition::Event(_))
+        )
+    }
+
+    /// Whether `definition_id` is an error.
+    pub(super) fn is_error_definition(&self, definition_id: NodeId) -> bool {
+        matches!(
+            self.binder.find_definition_by_id(definition_id),
+            Some(Definition::Error(_))
+        )
+    }
+
+    /// Whether a callee typed as `typing` can take call options: only a
+    /// function called by a message call can, ie. an external function, a
+    /// contract creation, or the low-level `call`, `delegatecall` and
+    /// `staticcall` of an address. Returns `None` when `typing` is not a
+    /// function at all (eg. a value, a type name or `msg`), or did not resolve.
+    pub(super) fn call_options_allowed(&self, typing: &Typing) -> Option<bool> {
+        match typing {
+            Typing::Resolved(type_id) => self.call_options_allowed_for_type(*type_id),
+            Typing::NewExpression(type_id) => Some(matches!(
+                self.types.get_type_by_id(*type_id),
+                Type::Contract(_)
+            )),
+            Typing::BuiltIn(built_in) => match built_in {
+                InternalBuiltIn::AddressCall
+                | InternalBuiltIn::AddressDelegatecall
+                | InternalBuiltIn::AddressStaticcall => Some(true),
+                InternalBuiltIn::Abi
+                | InternalBuiltIn::Block
+                | InternalBuiltIn::Msg
+                | InternalBuiltIn::Tx
+                | InternalBuiltIn::ModifierUnderscore => None,
+                _ => Some(false),
+            },
+            // Overloads of one name are all called the same way, so the set is
+            // rejected only when none of them can take call options.
+            Typing::Undetermined(type_ids) => type_ids
+                .iter()
+                .filter_map(|type_id| self.call_options_allowed_for_type(*type_id))
+                .reduce(|any_allowed, allowed| any_allowed || allowed),
+            Typing::This(_) | Typing::Super(_) | Typing::Unresolved => None,
+        }
+    }
+
+    fn call_options_allowed_for_type(&self, type_id: TypeId) -> Option<bool> {
+        match self.types.get_type_by_id(type_id) {
+            Type::Function(function_type) => Some(function_type.call_mode.is_external()),
+            // A function declaration reached through its contract's name, or an
+            // event or error, is called as a function but not externally.
+            Type::UserMetaType(UserMetaType { definition_id }) => {
+                match self.binder.find_definition_by_id(*definition_id) {
+                    Some(Definition::Function(_) | Definition::Event(_) | Definition::Error(_)) => {
+                        Some(false)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 }
 
@@ -1494,15 +1716,13 @@ impl Pass<'_> {
     pub(super) fn type_of_hex_number_expression(
         hex_number_expression: &ir::HexNumberExpression,
     ) -> Option<Type> {
-        let mut hex_number = hex_number_expression.literal.unparse().to_owned();
-        hex_number.retain(|character| character != '_');
-        // Source-text byte width: `0x` prefix is stripped
-        let digits = u32::try_from(hex_number.len().saturating_sub(2)).ok()?;
-        if digits == 40 {
+        if hex_number_expression.is_address() {
             // TODO(validation) SDR[38]: verify the address is valid (ie. has a valid checksum)
             // We need at least an implementation of SHA3 to compute the checksum
             return Some(Type::Address(AddressType { is_payable: false }));
         }
+        // Source-text byte width: `0x` prefix is stripped
+        let digits = u32::try_from(hex_number_expression.digit_count()).ok()?;
         let value = Number::from_hex_number_expression(hex_number_expression)?
             .into_integer()
             .expect("hex literal must parse to an integer")
@@ -1530,6 +1750,9 @@ enum WriteTarget {
     /// A `constant` declaration: it holds a value, but one fixed at compile
     /// time, so there is no location behind it to write to.
     Constant,
+    /// An element of a calldata array or a member of a calldata struct: a
+    /// location, but in the read-only input of a call.
+    Calldata(CalldataWriteKind),
     /// No location at all: a computed value such as a call result or an
     /// operator application, an external access that reads through a getter,
     /// or a name that denotes no value in the first place.

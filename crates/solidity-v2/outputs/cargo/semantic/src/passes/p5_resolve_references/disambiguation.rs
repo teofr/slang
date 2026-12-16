@@ -1,7 +1,8 @@
 use slang_solidity_v2_common::nodes::NodeId;
 
 use super::Pass;
-use crate::binder::{Definition, ParameterDefinition, Scope};
+use super::arguments::{declared_parameters, parameter_type_matches_argument_type};
+use crate::binder::{Definition, ParameterSlot};
 use crate::types::{FunctionType, Type, TypeId, UserMetaType};
 
 /// The outcome of selecting one overload out of a set of candidates.
@@ -30,25 +31,6 @@ impl<T> OverloadMatch<T> {
 
 /// Disambiguation functions that require typing (aka overload resolution)
 impl Pass<'_> {
-    fn get_function_definition_parameters(
-        &self,
-        definition_id: Option<NodeId>,
-    ) -> Option<&[ParameterDefinition]> {
-        let Some(Definition::Function(function_definition)) =
-            self.binder.find_definition_by_id(definition_id?)
-        else {
-            return None;
-        };
-
-        let Scope::Parameters(parameters_scope) = self
-            .binder
-            .get_scope_by_id(function_definition.parameters_scope_id)
-        else {
-            unreachable!("incorrect scope kind, expected parameters");
-        };
-        Some(&parameters_scope.parameters)
-    }
-
     /// Fetch the `FunctionType` defined by `type_id`. It can be a direct
     /// function type `Type::Function` or a function declaration through a
     /// member access of a contract/interface, ie. `C.foo`, which is
@@ -109,18 +91,19 @@ impl Pass<'_> {
         type_ids: &[TypeId],
         argument_count: usize,
         receiver_type_id: Option<TypeId>,
-        parameters_match: impl Fn(&[ParameterDefinition], bool) -> bool,
+        parameters_match: impl Fn(&[ParameterSlot], bool) -> bool,
     ) -> OverloadMatch<TypeId> {
         OverloadMatch::from_matches(type_ids.iter().copied().filter(|type_id| {
             let Some(function_type) = self.candidate_function_type(*type_id) else {
                 return false;
             };
-            let Some(parameters) =
-                self.get_function_definition_parameters(function_type.definition_id)
+            let Some(parameters) = declared_parameters(self.binder, function_type.definition_id)
             else {
                 return false;
             };
-            let external_call = function_type.is_externally_visible();
+            // Only a call that crosses an external boundary reads a calldata
+            // parameter as memory.
+            let external_call = function_type.call_mode.crosses_external_boundary();
             if let Some(receiver_type_id) = receiver_type_id {
                 // we have a receiver type, so either check for an implicit
                 // receiver type, or the first parameter type
@@ -140,8 +123,9 @@ impl Pass<'_> {
                 } else if parameters.len() == argument_count + 1
                     && function_type.implicit_receiver_type.is_none()
                     && parameters.first().is_some_and(|parameter| {
-                        parameter.type_id.is_some_and(|parameter_type| {
-                            self.parameter_type_matches_argument_type(
+                        parameter.type_id().is_some_and(|parameter_type| {
+                            parameter_type_matches_argument_type(
+                                self.types,
                                 parameter_type,
                                 receiver_type_id,
                                 external_call,
@@ -151,9 +135,9 @@ impl Pass<'_> {
                 {
                     // matches attached functions (these can only be
                     // free-functions or library functions) with a compatible
-                    // first argument. An externally visible one reads a
-                    // calldata reference as memory, so the receiver converts
-                    // under the same rules as the remaining arguments.
+                    // first argument. A delegate-called one reads a calldata
+                    // reference as memory, so the receiver converts under the
+                    // same rules as the remaining arguments.
                     parameters_match(&parameters[1..], external_call)
                 } else {
                     false
@@ -189,7 +173,7 @@ impl Pass<'_> {
 
     fn parameters_match_positional_arguments(
         &self,
-        parameters: &[ParameterDefinition],
+        parameters: &[ParameterSlot],
         argument_types: &[TypeId],
         external_call: bool,
     ) -> bool {
@@ -197,24 +181,15 @@ impl Pass<'_> {
             .iter()
             .zip(argument_types)
             .all(|(parameter, argument_type)| {
-                parameter.type_id.is_some_and(|type_id| {
-                    self.parameter_type_matches_argument_type(
+                parameter.type_id().is_some_and(|type_id| {
+                    parameter_type_matches_argument_type(
+                        self.types,
                         type_id,
                         *argument_type,
                         external_call,
                     )
                 })
             })
-    }
-
-    fn parameter_type_matches_argument_type(
-        &self,
-        parameter_type: TypeId,
-        argument_type: TypeId,
-        external_call: bool,
-    ) -> bool {
-        self.types
-            .implicitly_convertible_to_for_call(argument_type, parameter_type, external_call)
     }
 
     pub(super) fn lookup_function_matching_named_arguments(
@@ -228,7 +203,10 @@ impl Pass<'_> {
             argument_types.len(),
             receiver_type_id,
             |parameters, external_call| {
-                if parameters.iter().any(|parameter| parameter.name.is_none()) {
+                if parameters
+                    .iter()
+                    .any(|parameter| parameter.name().is_none())
+                {
                     // function has an unnamed parameter and we cannot use it
                     // for matching named arguments
                     return false;
@@ -240,42 +218,26 @@ impl Pass<'_> {
 
     fn parameters_match_named_arguments(
         &self,
-        parameters: &[ParameterDefinition],
+        parameters: &[ParameterSlot],
         argument_types: &[(&str, TypeId)],
         external_call: bool,
     ) -> bool {
         argument_types.iter().all(|(argument_name, argument_type)| {
-            let Some(parameter) = parameters.iter().find(|parameter| {
-                parameter
-                    .name
-                    .as_ref()
-                    .is_some_and(|name| name == argument_name)
-            }) else {
+            let Some(parameter) = parameters
+                .iter()
+                .find(|parameter| parameter.name() == Some(*argument_name))
+            else {
                 return false;
             };
-            parameter.type_id.is_some_and(|type_id| {
-                self.parameter_type_matches_argument_type(type_id, *argument_type, external_call)
+            parameter.type_id().is_some_and(|type_id| {
+                parameter_type_matches_argument_type(
+                    self.types,
+                    type_id,
+                    *argument_type,
+                    external_call,
+                )
             })
         })
-    }
-
-    fn get_event_definition_parameters(
-        &self,
-        definition_id: NodeId,
-    ) -> Option<&[ParameterDefinition]> {
-        let Some(Definition::Event(event_definition)) =
-            self.binder.find_definition_by_id(definition_id)
-        else {
-            return None;
-        };
-
-        let Scope::Parameters(parameters_scope) = self
-            .binder
-            .get_scope_by_id(event_definition.parameters_scope_id)
-        else {
-            unreachable!("incorrect scope kind, expected parameters");
-        };
-        Some(&parameters_scope.parameters)
     }
 
     pub(super) fn lookup_event_matching_positional_arguments(
@@ -284,7 +246,12 @@ impl Pass<'_> {
         argument_types: &[TypeId],
     ) -> OverloadMatch<NodeId> {
         OverloadMatch::from_matches(definition_ids.iter().copied().filter(|definition_id| {
-            let Some(parameters) = self.get_event_definition_parameters(*definition_id) else {
+            // Only an event can be emitted. Any other candidate of the same
+            // name is a redeclaration, which is already reported.
+            if !self.is_event_definition(*definition_id) {
+                return false;
+            }
+            let Some(parameters) = declared_parameters(self.binder, Some(*definition_id)) else {
                 return false;
             };
             // argument count matches, check that all types are implicitly convertible
@@ -299,11 +266,16 @@ impl Pass<'_> {
         argument_types: &[(&str, TypeId)],
     ) -> OverloadMatch<NodeId> {
         OverloadMatch::from_matches(definition_ids.iter().copied().filter(|definition_id| {
-            let Some(parameters) = self.get_event_definition_parameters(*definition_id) else {
+            // Only an event can be emitted. Any other candidate of the same
+            // name is a redeclaration, which is already reported.
+            if !self.is_event_definition(*definition_id) {
+                return false;
+            }
+            let Some(parameters) = declared_parameters(self.binder, Some(*definition_id)) else {
                 return false;
             };
             // cannot match if any parameter is unnamed
-            parameters.iter().all(|parameter| parameter.name.is_some())
+            parameters.iter().all(|parameter| parameter.name().is_some())
                 // argument count matches, check that all types are implicitly convertible
                 && parameters.len() == argument_types.len()
                 && self.parameters_match_named_arguments(parameters, argument_types, false)

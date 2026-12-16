@@ -7,15 +7,14 @@ use slang_solidity_v2_ir::ir;
 
 use super::Pass;
 use crate::binder::{
-    Definition, DefinitionIds, Reference, Resolution, ResolveOptions, ScopeId, Typing,
-    UsingDirective, UsingOperator,
+    Definition, DefinitionIds, Reference, Resolution, ScopeId, Typing, UsingDirective,
+    UsingOperator,
 };
 use crate::built_ins::BuiltInsResolver;
 use crate::passes::common::{
-    IdentifierPathTarget, find_definition_namespace_scope_id, namespace_member_not_found,
-    resolve_identifier_path_as_expression_in_scope, resolve_identifier_path_as_type_in_scope,
+    IdentifierPathContext, namespace_member_not_found, resolve_identifier_path,
 };
-use crate::types::{ContractType, InterfaceType, StructType, Type, TypeId, UserMetaType};
+use crate::types::{Type, TypeId};
 
 /// Lexical style resolution of symbols
 impl Pass<'_> {
@@ -53,127 +52,9 @@ impl Pass<'_> {
             .filter(move |directive| directive.applies_to(type_id))
     }
 
-    pub(super) fn resolve_symbol_in_typing(&mut self, typing: &Typing, symbol: &str) -> Resolution {
-        match typing {
-            Typing::Unresolved => Resolution::Unresolved,
-            Typing::Undetermined(type_ids) => {
-                // We cannot use argument-type disambiguation here, so we will
-                // use the first result
-                // TODO(validation) SDR[37]: check that the types are consistent (eg.
-                // they are all function types) and that it makes sense to use
-                // the first one
-                self.resolve_symbol_in_type(type_ids[0], symbol)
-            }
-            Typing::Resolved(type_id) => self.resolve_symbol_in_type(*type_id, symbol),
-            Typing::Super(enclosing_contract) => {
-                // This resolves `super` against the linearisation of the contract it is
-                // written in; which function runs depends on the contract being compiled,
-                // see `SemanticContext::resolve_super`.
-                let scope_id = self
-                    .binder
-                    .scope_id_for_node_id(*enclosing_contract)
-                    .expect("a contract has a scope");
-                self.binder.resolve_in_contract_scope(
-                    scope_id,
-                    symbol,
-                    ResolveOptions::Super(*enclosing_contract),
-                )
-            }
-            Typing::This(receiver_type_id) => {
-                if let Some(scope_id) = self.current_contract_scope_id() {
-                    let node_id = self.binder.get_scope_by_id(scope_id).node_id();
-                    // TODO(validation) SDR[34]: for `this` resolutions we need to check
-                    // that the returned definitions are externally available
-                    // (ie. either `external` or `public`)
-                    let mut definition_ids = self
-                        .binder
-                        .resolve_in_contract_scope(scope_id, symbol, ResolveOptions::This(node_id))
-                        .get_definition_ids();
-
-                    // Consider active `using` directives for `this`
-                    if matches!(
-                        self.types.get_type_by_id(*receiver_type_id),
-                        Type::Contract(_)
-                    ) {
-                        self.add_attached_functions_for_type(
-                            *receiver_type_id,
-                            symbol,
-                            &mut definition_ids,
-                        );
-                    }
-
-                    Resolution::from(definition_ids)
-                } else {
-                    Resolution::Unresolved
-                }
-            }
-            Typing::NewExpression(_type_id) => {
-                // No legacy constructor call options in >= 0.8.0
-                Resolution::Unresolved
-            }
-            Typing::BuiltIn(built_in) => self
-                .built_ins_resolver()
-                .lookup_member_of(built_in, symbol)
-                .into(),
-        }
-    }
-
-    fn resolve_symbol_in_type(&mut self, type_id: TypeId, symbol: &str) -> Resolution {
-        let type_ = self.types.get_type_by_id(type_id);
-
-        // Resolve direct members of the type first
-        let mut definition_ids = match type_ {
-            Type::Contract(ContractType { definition_id })
-            | Type::Interface(InterfaceType { definition_id }) => {
-                // A `Type::Library` doesn't belong here, since values of type `library` (ie `this`)
-                // can't be used to access to library members.
-                let scope_id = self.binder.scope_id_for_node_id(*definition_id).unwrap();
-                self.binder
-                    .resolve_in_contract_scope(scope_id, symbol, ResolveOptions::External)
-                    .or_else(|| {
-                        self.built_ins_resolver()
-                            .lookup_member_of_type_id(type_id, symbol)
-                            .into()
-                    })
-            }
-            Type::Struct(StructType { definition_id, .. }) => {
-                let scope_id = self.binder.scope_id_for_node_id(*definition_id).unwrap();
-                self.binder.resolve_in_scope_as_namespace(scope_id, symbol)
-            }
-            Type::UserMetaType(UserMetaType { definition_id }) => {
-                let definition_id = *definition_id;
-                let resolution = find_definition_namespace_scope_id(self.binder, definition_id)
-                    .map_or(Resolution::Unresolved, |scope_id| {
-                        self.binder
-                            .resolve_in_scope_as_expression_member(scope_id, symbol)
-                    });
-                if self.is_foreign_contract_or_interface(definition_id) {
-                    let visible: DefinitionIds = resolution
-                        .get_definition_ids()
-                        .into_iter()
-                        .filter(|id| self.is_reachable_from_outside_hierarchy(*id))
-                        .collect();
-                    Resolution::from(visible)
-                } else {
-                    resolution
-                }
-            }
-            _ => Resolution::Unresolved,
-        }
-        .get_definition_ids();
-
-        // Next, consider active `using` directives in the current context
-        self.add_attached_functions_for_type(type_id, symbol, &mut definition_ids);
-
-        Resolution::from(definition_ids).or_else(|| {
-            // If still unresolved, try with a built-in
-            self.built_ins_resolver()
-                .lookup_member_of_type_id(type_id, symbol)
-                .into()
-        })
-    }
-
-    fn is_foreign_contract_or_interface(&self, definition_id: NodeId) -> bool {
+    /// Whether `definition_id` is a contract or interface named from outside
+    /// its hierarchy.
+    pub(super) fn is_foreign_contract_or_interface(&self, definition_id: NodeId) -> bool {
         matches!(
             self.binder.find_definition_by_id(definition_id),
             Some(Definition::Contract(_) | Definition::Interface(_))
@@ -184,18 +65,18 @@ impl Pass<'_> {
     /// name from outside the contract's hierarchy: types, errors and
     /// externally visible functions can, events only from 0.8.21, and
     /// variables, modifiers and internal functions never.
-    fn is_reachable_from_outside_hierarchy(&self, definition_id: NodeId) -> bool {
-        match self.binder.find_definition_by_id(definition_id) {
-            Some(definition @ Definition::Function(_)) => definition.is_externally_visible(),
-            Some(Definition::Event(_)) => self.types.language_version() >= LanguageVersion::V0_8_21,
-            Some(
-                Definition::StateVariable(_) | Definition::Constant(_) | Definition::Modifier(_),
-            ) => false,
+    pub(super) fn is_reachable_from_outside_hierarchy(&self, definition: &Definition) -> bool {
+        match definition {
+            Definition::Function(_) => definition.is_externally_visible(),
+            Definition::Event(_) => self.binder.language_version() >= LanguageVersion::V0_8_21,
+            Definition::StateVariable(_) | Definition::Constant(_) | Definition::Modifier(_) => {
+                false
+            }
             _ => true,
         }
     }
 
-    fn add_attached_functions_for_type(
+    pub(super) fn add_attached_functions_for_type(
         &self,
         receiver_type_id: TypeId,
         symbol: &str,
@@ -256,7 +137,7 @@ impl Pass<'_> {
                 self.types.implicitly_convertible_to_for_call(
                     receiver_type_id,
                     *type_id,
-                    function_type.is_externally_visible(),
+                    self.is_delegate_called_library_function(definition_id),
                 )
             })
     }
@@ -327,36 +208,37 @@ impl Pass<'_> {
                 .all(|parameter_type_id| *parameter_type_id == operand_type_id)
     }
 
+    /// Resolves an invocation in the header of a function, or of a
+    /// constructor when `is_constructor`, where it may also call a base's
+    /// constructor.
     pub(super) fn resolve_modifier_invocation(
         &mut self,
         modifier_invocation: &ir::ModifierInvocation,
+        is_constructor: bool,
     ) {
         // Resolved before entering the function's scope, so this starts at
         // the enclosing contract, or at the file for a free function.
         let identifier_path = &modifier_invocation.name;
-        let path_resolution = resolve_identifier_path_as_type_in_scope(
+        let context = IdentifierPathContext::ModifierInvocation {
+            contract_id: self.current_contract_node_id(),
+            is_constructor,
+        };
+        let path_resolution = resolve_identifier_path(
             self.binder,
             identifier_path,
             self.current_scope_id(),
+            context,
         );
-        if let Some((identifier, kind)) =
-            path_resolution.unresolved_identifier(identifier_path, IdentifierPathTarget::Modifier)
-        {
+        if let Some((identifier, kind)) = path_resolution.diagnostic(identifier_path) {
             self.push_diagnostic(identifier, kind);
         }
 
-        // TODO(validation) SDR[35]: the found definition(s) must be modifiers
-        // and be in the current contract hierarchy. We could potentially
-        // verify that the initial symbol lookup is reachable from the
-        // contract only (ie. it's a contract modifier, a modifier in a
-        // base, or it's the identifier of a base of the current contract)
-
-        // A virtual modifier resolves to all of its overrides, most derived
-        // first. Keep that one: which override runs is decided per compiled
-        // contract, see `SemanticContext::resolve_modifier`.
-        if path_resolution.is_modifier_override_set()
-            && let Resolution::Ambiguous(definition_ids) = &path_resolution.resolution
-        {
+        // A virtual modifier names all of its overrides, most derived first.
+        // Which one runs is decided per compiled contract (see
+        // `SemanticContext::resolve_modifier`), so the invocation names the
+        // most derived one. A modifier is never reached through an import
+        // alias, so the set is the one the reference holds.
+        if let Resolution::Ambiguous(definition_ids) = &path_resolution.resolution {
             let name = identifier_path
                 .last()
                 .expect("an identifier path has at least one identifier");
@@ -371,16 +253,15 @@ impl Pass<'_> {
     pub(super) fn resolve_emit_or_revert_target(
         &mut self,
         identifier_path: &ir::IdentifierPath,
-        target: IdentifierPathTarget,
+        context: IdentifierPathContext,
     ) {
-        let path_resolution = resolve_identifier_path_as_expression_in_scope(
+        let path_resolution = resolve_identifier_path(
             self.binder,
             identifier_path,
             self.current_scope_id(),
+            context,
         );
-        if let Some((identifier, kind)) =
-            path_resolution.unresolved_identifier(identifier_path, target)
-        {
+        if let Some((identifier, kind)) = path_resolution.diagnostic(identifier_path) {
             self.push_diagnostic(identifier, kind);
         } else if let Some(member) = self.unreachable_qualified_member(identifier_path) {
             self.binder
@@ -410,9 +291,11 @@ impl Pass<'_> {
             .followed_resolution_of_reference(member.id())?
             .get_definition_ids();
         let is_unreachable = !member_ids.is_empty()
-            && member_ids
-                .iter()
-                .all(|member_id| !self.is_reachable_from_outside_hierarchy(*member_id));
+            && member_ids.iter().all(|member_id| {
+                self.binder
+                    .find_definition_by_id(*member_id)
+                    .is_some_and(|member| !self.is_reachable_from_outside_hierarchy(member))
+            });
         is_unreachable.then_some(member)
     }
 

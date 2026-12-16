@@ -85,7 +85,6 @@ pub struct EventDefinition {
 #[derive(Debug)]
 pub struct FunctionDefinition {
     pub ir_node: ir::FunctionDefinition,
-    pub externalized_type_id: Option<TypeId>,
     pub(crate) parameters_scope_id: ScopeId,
 }
 
@@ -128,7 +127,8 @@ pub struct LibraryDefinition {
 
 #[derive(Debug)]
 pub struct ModifierDefinition {
-    pub ir_node: ir::FunctionDefinition,
+    pub ir_node: ir::ModifierDefinition,
+    pub(crate) parameters_scope_id: ScopeId,
 }
 
 #[derive(Debug)]
@@ -139,13 +139,31 @@ pub struct ParameterDefinition {
 #[derive(Debug)]
 pub struct StateVariableDefinition {
     pub ir_node: ir::StateVariableDefinition,
-    pub getter_type_id: Option<TypeId>,
-    // The struct members the getter's return type is built from, in declaration
-    // order.
-    pub getter_member_ids: Vec<NodeId>,
+    /// The generated getter. Only a public variable has one, and only once
+    /// its type can be computed.
+    pub getter: Option<StateVariableGetter>,
     // This is the scope the variable is defined in, and is used to change the
     // resolution context in the `CompileConstantEvaluator`.
     pub(crate) enclosing_scope_id: ScopeId,
+}
+
+impl StateVariableDefinition {
+    pub fn getter_type_id(&self) -> Option<TypeId> {
+        self.getter.as_ref().map(|getter| getter.type_id)
+    }
+}
+
+/// The getter generated for a public state variable.
+#[derive(Debug)]
+pub struct StateVariableGetter {
+    /// The getter's function type.
+    pub type_id: TypeId,
+    /// The getter's inputs, one per mapping key or array index, in nesting
+    /// order.
+    pub(crate) parameters_scope_id: ScopeId,
+    /// The getter's outputs, matching its return type: one per returned struct
+    /// member, or the single returned value. Never empty.
+    pub return_parameters: Vec<super::scopes::ParameterSlot>,
 }
 
 #[derive(Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -160,9 +178,17 @@ pub enum RecursionKind {
 pub struct StructDefinition {
     pub ir_node: ir::StructDefinition,
     pub recursive: Option<RecursionKind>,
+    /// Whether the struct has a fixed size: it holds no dynamically-sized
+    /// array, `bytes` or `string`, in a member or nested in a member's struct or
+    /// fixed-size array type. False until p3.
+    pub(crate) is_fixed_size: bool,
     /// The structs held by value (directly or through fixed-size arrays), in
     /// member declaration order. Empty until p3.
     pub(crate) by_value_dependencies: Box<[NodeId]>,
+    /// Whether the struct holds a mapping, in a member or nested in a member's
+    /// struct or array type, which makes it usable only in storage. False until
+    /// p3.
+    pub(crate) contains_mapping: bool,
 }
 
 #[derive(Debug)]
@@ -259,11 +285,7 @@ impl Definition {
             }
             Self::Interface(interface_definition) => &interface_definition.ir_node.name,
             Self::Library(library_definition) => &library_definition.ir_node.name,
-            Self::Modifier(modifier_definition) => {
-                // Modifier definitions are only created for modifiers, which
-                // always have a name
-                modifier_definition.ir_node.name.as_ref().unwrap()
-            }
+            Self::Modifier(modifier_definition) => &modifier_definition.ir_node.name,
             Self::Parameter(parameter_definition) => {
                 // Definitions are created only for named parameters
                 parameter_definition.ir_node.name.as_ref().unwrap()
@@ -320,6 +342,22 @@ impl Definition {
         matches!(
             self,
             Self::Function(function_definition) if function_definition.ir_node.body.is_some()
+        )
+    }
+
+    /// Whether this is a kind of contract member that can be named in an
+    /// expression, like `C.f.selector` or `C.S(...)`: any but a modifier.
+    pub(crate) fn is_contract_member_usable_in_expression(&self) -> bool {
+        matches!(
+            self,
+            Self::Constant(_)
+                | Self::Enum(_)
+                | Self::Error(_)
+                | Self::Event(_)
+                | Self::Function(_)
+                | Self::StateVariable(_)
+                | Self::Struct(_)
+                | Self::UserDefinedValueType(_)
         )
     }
 
@@ -382,11 +420,14 @@ impl Definition {
             Self::Function(function_definition) => {
                 function_definition.ir_node.is_externally_visible()
             }
+            // From outside the contract a state variable can only be reached
+            // through its getter, so a public one is not visible if its getter
+            // couldn't be computed.
             Self::StateVariable(variable_definition) => {
                 matches!(
                     variable_definition.ir_node.attributes.visibility,
                     ir::StateVariableVisibility::Public
-                )
+                ) && variable_definition.getter.is_some()
             }
             _ => true,
         }
@@ -477,11 +518,10 @@ impl Definition {
         );
         assert!(
             matches!(ir_node.kind, ir::FunctionKind::Regular),
-            "Cannot create definition for special function or modifier"
+            "Cannot create definition for special function"
         );
         Self::Function(FunctionDefinition {
             ir_node: Arc::clone(ir_node),
-            externalized_type_id: None,
             parameters_scope_id,
         })
     }
@@ -524,17 +564,13 @@ impl Definition {
         })
     }
 
-    pub(crate) fn new_modifier(ir_node: &ir::FunctionDefinition) -> Self {
-        assert!(
-            ir_node.name.is_some(),
-            "Modifier definition must have a name"
-        );
-        assert!(
-            matches!(ir_node.kind, ir::FunctionKind::Modifier),
-            "Cannot create definition from a non-modifier function definition"
-        );
+    pub(crate) fn new_modifier(
+        ir_node: &ir::ModifierDefinition,
+        parameters_scope_id: ScopeId,
+    ) -> Self {
         Self::Modifier(ModifierDefinition {
             ir_node: Arc::clone(ir_node),
+            parameters_scope_id,
         })
     }
 
@@ -554,8 +590,7 @@ impl Definition {
     ) -> Self {
         Self::StateVariable(StateVariableDefinition {
             ir_node: Arc::clone(ir_node),
-            getter_type_id: None,
-            getter_member_ids: Vec::new(),
+            getter: None,
             enclosing_scope_id,
         })
     }
@@ -564,7 +599,9 @@ impl Definition {
         Self::Struct(StructDefinition {
             ir_node: Arc::clone(ir_node),
             recursive: None,
+            is_fixed_size: false,
             by_value_dependencies: Box::default(),
+            contains_mapping: false,
         })
     }
 

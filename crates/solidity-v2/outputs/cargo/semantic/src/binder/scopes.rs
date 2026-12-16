@@ -6,7 +6,7 @@ use slang_solidity_v2_common::nodes::NodeId;
 use slang_solidity_v2_ir::ir;
 use smallvec::SmallVec;
 
-use super::ScopeId;
+use super::{Definition, ScopeId};
 use crate::types::TypeId;
 
 /// The definitions a scope holds under one symbol, whether declared in it or
@@ -25,7 +25,6 @@ pub(crate) enum Scope {
     Enum(EnumScope),
     File(FileScope),
     Function(FunctionScope),
-    Modifier(ModifierScope),
     Parameters(ParametersScope),
     Signature(SignatureScope),
     Struct(StructScope),
@@ -96,36 +95,103 @@ pub(crate) struct FunctionScope {
     pub(crate) definitions: Map<String, NodeId>,
 }
 
-// TODO: Consider replacing this with a `SignatureScope`. Right now the modifier
-// parameters are stored in the `definitions` which is odd. We don't need
-// parameter ordering for modifiers, so it works.
-// The other singularity of `ModifierScope` is that it's used to decide if we
-// bind the `_` placeholder, but that's easily replaceable with a lookup of the
-// associated definition.
-pub(crate) struct ModifierScope {
-    pub(crate) node_id: NodeId,
-    pub(crate) parent_scope_id: ScopeId,
-    pub(crate) definitions: Map<String, NodeId>,
-}
-
-/// This is stored in a vector in the `ParametersScope` below preserving order
-/// for positional arguments and used by the binder, both to resolve named
-/// arguments, and disambiguate overloads of functions and events.
-pub(crate) struct ParameterDefinition {
-    pub(crate) name: Option<String>,
-    pub(crate) node_id: NodeId,
+/// One positional slot of something callable: a parameter of a function,
+/// modifier, constructor, event or error, or an input or output of a public
+/// state variable's getter. It is used to match arguments by position or by
+/// name, to disambiguate overloads, and to name the slot in the ABI.
+///
+/// A slot is not necessarily a [`Definition::Parameter`](super::Definition):
+/// a getter's slots come from the variable's declared type, so a named one is
+/// a mapping's [`Definition::TypeParameter`](super::Definition) or a
+/// [`Definition::StructMember`](super::Definition).
+#[derive(Debug)]
+pub struct ParameterSlot {
+    name: Option<String>,
+    /// The node the slot is declared by:
+    ///
+    /// - a parameter of a declaration: its `ir::Parameter`;
+    /// - a getter input for a mapping key: the key's `ir::Parameter`;
+    /// - a getter input for an array index: the `ir::ArrayTypeName`, as the
+    ///   index has no node of its own;
+    /// - a getter output: the returned `ir::StructMember`, else the innermost
+    ///   mapping value's `ir::Parameter`, else the state variable itself.
+    ///
+    /// A named slot's node is also its definition, see
+    /// [`ParameterSlot::definition_id`].
+    node_id: NodeId,
     /// The type of the parameter, or `None` if it's not yet computed or cannot
-    /// be computed. For some parameter containers (eg. errors) it's never
-    /// computed.
-    pub(crate) type_id: Option<TypeId>,
+    /// be computed. For some parameter containers (eg. the returns of a `try`
+    /// statement) it's never computed.
+    type_id: Option<TypeId>,
 }
 
+impl ParameterSlot {
+    /// A slot named after `definition` and declared by it.
+    pub(crate) fn named(definition: &Definition) -> Self {
+        Self {
+            name: Some(definition.identifier().text.clone()),
+            node_id: definition.node_id(),
+            type_id: None,
+        }
+    }
+
+    /// A nameless slot declared by `node_id`.
+    pub(crate) fn unnamed(node_id: NodeId) -> Self {
+        Self {
+            name: None,
+            node_id,
+            type_id: None,
+        }
+    }
+
+    pub(crate) fn typed_named(definition: &Definition, type_id: TypeId) -> Self {
+        Self {
+            type_id: Some(type_id),
+            ..Self::named(definition)
+        }
+    }
+
+    pub(crate) fn typed_unnamed(node_id: NodeId, type_id: TypeId) -> Self {
+        Self {
+            type_id: Some(type_id),
+            ..Self::unnamed(node_id)
+        }
+    }
+
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    /// The node the slot is declared by, named or not.
+    pub fn node_id(&self) -> NodeId {
+        self.node_id
+    }
+
+    /// The definition named arguments and identifiers resolve to, which only a
+    /// named slot has: its declaring node. A nameless slot is never resolved
+    /// to. A named slot can only be built from its definition.
+    pub fn definition_id(&self) -> Option<NodeId> {
+        self.name.as_ref().map(|_| self.node_id)
+    }
+
+    pub fn type_id(&self) -> Option<TypeId> {
+        self.type_id
+    }
+}
+
+/// The ordered slots of something callable, see [`ParameterSlot`]. It is
+/// reached from the callable's definition (see
+/// `Binder::get_parameters_scope_for_definition`), and also chained into a
+/// function's or a signature's scope, so its named slots resolve as
+/// identifiers there. A getter's scope is never chained: its slots are only
+/// reached by the arguments of a call to the getter.
 pub(crate) struct ParametersScope {
-    pub(crate) parameters: Vec<ParameterDefinition>,
+    pub(crate) parameters: Vec<ParameterSlot>,
 }
 
-/// The scope of an event, an error or a try statement, where their parameters
-/// are visible to the parameter types and, for a try statement, to its body.
+/// The scope of an event, an error, a modifier or a try statement, where their
+/// parameters are visible to the parameter types and, for a modifier or a try
+/// statement, to its body.
 #[allow(clippy::struct_field_names)]
 pub(crate) struct SignatureScope {
     pub(crate) node_id: NodeId,
@@ -167,7 +233,6 @@ impl Scope {
             Self::Enum(enum_scope) => enum_scope.node_id,
             Self::File(file_scope) => file_scope.node_id,
             Self::Function(function_scope) => function_scope.node_id,
-            Self::Modifier(modifier_scope) => modifier_scope.node_id,
             Self::Parameters(_) => unreachable!("parameters scope don't have a node ID"),
             Self::Signature(signature_scope) => signature_scope.node_id,
             Self::Struct(struct_scope) => struct_scope.node_id,
@@ -185,7 +250,6 @@ impl Scope {
             Self::Enum(enum_scope) => enum_scope.insert_definition(symbol, node_id),
             Self::File(file_scope) => file_scope.insert_definition(symbol, node_id),
             Self::Function(function_scope) => function_scope.insert_definition(symbol, node_id),
-            Self::Modifier(modifier_scope) => modifier_scope.insert_definition(symbol, node_id),
             Self::Parameters(_) => {
                 unreachable!("cannot insert a definition into parameters scope directly")
             }
@@ -239,10 +303,6 @@ impl Scope {
             parent_scope_id,
             parameters_scope_id,
         ))
-    }
-
-    pub(crate) fn new_modifier(node_id: NodeId, parent_scope_id: ScopeId) -> Self {
-        Self::Modifier(ModifierScope::new(node_id, parent_scope_id))
     }
 
     pub(crate) fn new_signature(
@@ -401,20 +461,6 @@ impl FunctionScope {
     }
 }
 
-impl ModifierScope {
-    fn new(node_id: NodeId, parent_scope_id: ScopeId) -> Self {
-        Self {
-            node_id,
-            parent_scope_id,
-            definitions: Map::default(),
-        }
-    }
-
-    pub(crate) fn insert_definition(&mut self, symbol: String, node_id: NodeId) {
-        self.definitions.insert(symbol, node_id);
-    }
-}
-
 impl ParametersScope {
     pub(crate) fn new() -> Self {
         Self {
@@ -422,12 +468,8 @@ impl ParametersScope {
         }
     }
 
-    pub(crate) fn add_parameter(&mut self, identifier: Option<&String>, node_id: NodeId) {
-        self.parameters.push(ParameterDefinition {
-            name: identifier.cloned(),
-            node_id,
-            type_id: None,
-        });
+    pub(crate) fn add_parameter(&mut self, parameter: ParameterSlot) {
+        self.parameters.push(parameter);
     }
 
     pub(crate) fn set_parameter_types(&mut self, type_ids: &[Option<TypeId>]) {
@@ -443,7 +485,7 @@ impl ParametersScope {
         self.parameters
             .iter()
             .find(|parameter| parameter.name.as_ref().is_some_and(|name| name == symbol))
-            .map(|parameter| parameter.node_id)
+            .and_then(ParameterSlot::definition_id)
     }
 }
 

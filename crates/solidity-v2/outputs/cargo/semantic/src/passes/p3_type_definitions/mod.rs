@@ -1,15 +1,18 @@
 use slang_solidity_v2_common::collections::Set;
 use slang_solidity_v2_common::diagnostics::DiagnosticCollection;
-use slang_solidity_v2_common::diagnostics::kinds::type_system::TypeTooLargeForStorage;
+use slang_solidity_v2_common::diagnostics::kinds::type_system::{
+    GetterWithoutReturnValues, InvalidGetterReturnType, TypeTooLargeForStorage,
+};
 use slang_solidity_v2_common::nodes::NodeId;
-use slang_solidity_v2_common::versions::LanguageVersion;
 use slang_solidity_v2_ir::ir;
 
-use crate::binder::{Binder, Definition, ScopeId};
+use self::getters::GetterError;
+use crate::binder::{Binder, Definition, Scope, ScopeId, StateVariableGetter};
 use crate::context::{FileNodeMapper, SemanticFile, StorageAnalyzer};
 use crate::passes::common::ScopeStack;
 use crate::types::{ContractType, Type, TypeId, TypeRegistry, UserMetaType};
 
+mod getters;
 mod recursive_structs;
 mod resolution;
 mod typing;
@@ -28,20 +31,12 @@ mod visitor;
 pub fn run(
     files: &[impl SemanticFile],
     binder: &mut Binder,
-    language_version: LanguageVersion,
     types: &mut TypeRegistry,
     file_node_mapper: &FileNodeMapper,
     diagnostics: &mut DiagnosticCollection,
 ) {
     for file in files {
-        Pass::visit_file(
-            file,
-            binder,
-            language_version,
-            types,
-            file_node_mapper,
-            diagnostics,
-        );
+        Pass::visit_file(file, binder, types, file_node_mapper, diagnostics);
     }
 
     // TODO: move the recursive struct check in p8 to this pass, so that
@@ -53,7 +48,6 @@ pub fn run(
         Pass::visit_file_state_variables(
             file,
             binder,
-            language_version,
             types,
             file_node_mapper,
             diagnostics,
@@ -65,7 +59,6 @@ pub fn run(
 struct Pass<'a> {
     scope_stack: ScopeStack,
     binder: &'a mut Binder,
-    language_version: LanguageVersion,
     types: &'a mut TypeRegistry,
     file_node_mapper: &'a FileNodeMapper,
     diagnostics: &'a mut DiagnosticCollection,
@@ -89,7 +82,6 @@ impl<'a> Pass<'a> {
     fn visit_file(
         file: &'a impl SemanticFile,
         binder: &'a mut Binder,
-        language_version: LanguageVersion,
         types: &'a mut TypeRegistry,
         file_node_mapper: &'a FileNodeMapper,
         diagnostics: &'a mut DiagnosticCollection,
@@ -97,7 +89,6 @@ impl<'a> Pass<'a> {
         let mut pass = Self {
             scope_stack: ScopeStack::default(),
             binder,
-            language_version,
             types,
             file_node_mapper,
             diagnostics,
@@ -118,7 +109,6 @@ impl<'a> Pass<'a> {
     fn visit_file_state_variables(
         file: &'a impl SemanticFile,
         binder: &'a mut Binder,
-        language_version: LanguageVersion,
         types: &'a mut TypeRegistry,
         file_node_mapper: &'a FileNodeMapper,
         diagnostics: &'a mut DiagnosticCollection,
@@ -127,7 +117,6 @@ impl<'a> Pass<'a> {
         let mut pass = Self {
             scope_stack: ScopeStack::default(),
             binder,
-            language_version,
             types,
             file_node_mapper,
             diagnostics,
@@ -188,17 +177,31 @@ impl<'a> Pass<'a> {
                     continue;
                 }
 
-                let Some((getter_type_id, getter_member_ids)) =
-                    self.compute_getter_type(receiver_type_id, node_id, type_id)
-                else {
-                    continue;
+                let (getter_type_id, parameters, return_parameters) = match self
+                    .compute_getter_type(receiver_type_id, state_var_definition, type_id)
+                {
+                    Ok(getter) => getter,
+                    Err(GetterError::Unresolved) => continue,
+                    Err(GetterError::InvalidReturnType) => {
+                        self.push_diagnostic(state_var_definition, InvalidGetterReturnType);
+                        continue;
+                    }
+                    Err(GetterError::NoReturnValues) => {
+                        self.push_diagnostic(state_var_definition, GetterWithoutReturnValues);
+                        continue;
+                    }
                 };
+                debug_assert!(!return_parameters.is_empty(), "getter without outputs");
+                let parameters_scope_id = self.binder.insert_scope(Scope::Parameters(parameters));
                 let Definition::StateVariable(definition) = self.binder.get_definition_mut(node_id)
                 else {
                     unreachable!("definition is not a state variable");
                 };
-                definition.getter_type_id = Some(getter_type_id);
-                definition.getter_member_ids = getter_member_ids;
+                definition.getter = Some(StateVariableGetter {
+                    type_id: getter_type_id,
+                    parameters_scope_id,
+                    return_parameters,
+                });
             }
         }
     }

@@ -16,7 +16,7 @@ use crate::binder::{
     UsingDirective,
 };
 use crate::built_ins::InternalBuiltIn;
-use crate::passes::common::IdentifierPathTarget;
+use crate::passes::common::IdentifierPathContext;
 use crate::types::{ContractType, DataLocation, EnumType, InterfaceType, LibraryType, Type};
 
 impl Visitor for Pass<'_> {
@@ -50,11 +50,7 @@ impl Visitor for Pass<'_> {
         }));
         self.current_receiver_type = Some(type_id);
 
-        if let Some(bases) = self.binder.get_linearised_bases(node.id())
-            && !bases.is_empty()
-        {
-            self.register_super_types(type_id, &bases.clone());
-        }
+        self.register_super_types(type_id, node.id());
 
         true
     }
@@ -74,11 +70,7 @@ impl Visitor for Pass<'_> {
         }));
         self.current_receiver_type = Some(type_id);
 
-        if let Some(bases) = self.binder.get_linearised_bases(node.id())
-            && !bases.is_empty()
-        {
-            self.register_super_types(type_id, &bases.clone());
-        }
+        self.register_super_types(type_id, node.id());
 
         true
     }
@@ -175,36 +167,40 @@ impl Visitor for Pass<'_> {
         let type_id = self.type_of_function_definition(node, self.current_receiver_type);
         self.binder.set_node_type(node.id(), type_id);
 
-        if let Some(externalized_type_id) =
-            type_id.and_then(|type_id| self.compute_externalized_type(node, type_id))
-        {
-            let Definition::Function(definition) = self.binder.get_definition_mut(node.id()) else {
-                unreachable!("definition is not a function");
-            };
-            definition.externalized_type_id = Some(externalized_type_id);
+        if let Some(type_id) = type_id {
+            self.externalize_selectable_function(node, type_id);
         }
 
-        if !matches!(node.kind, ir::FunctionKind::Modifier) && node.name.is_some() {
-            // for non-modifier *named* functions, fill-in parameter types in
-            // parameters scope for overload disambiguation in p5
-            let parameter_types: Vec<_> = node
-                .parameters
-                .iter()
-                .map(|parameter| self.binder.node_typing(parameter.id()).as_type_id())
-                .collect();
+        // Fill-in parameter types in parameters scope for overload
+        // disambiguation and argument checks in p5.
+        //
+        // Reach the parameters scope through the function scope. We don't use
+        // the definition because not all functions produce definitions as they
+        // are nameless (eg. constructors).
+        let Some(Scope::Function(function_scope)) = self
+            .binder
+            .scope_id_for_node_id(node.id())
+            .map(|scope_id| self.binder.get_scope_by_id(scope_id))
+        else {
+            unreachable!("FunctionDefinition does not have an associated function scope");
+        };
+        let parameters_scope_id = function_scope.parameters_scope_id;
+        self.binder
+            .set_parameter_types(parameters_scope_id, &node.parameters);
+    }
 
-            let Some(parameters_scope_id) =
-                self.binder.get_parameters_scope_for_definition(node.id())
-            else {
-                unreachable!("FunctionDefinition does not have associated parameters scope");
-            };
-            let Scope::Parameters(parameters_scope) =
-                self.binder.get_scope_mut(parameters_scope_id)
-            else {
-                unreachable!("scope is not a ParametersScope");
-            };
-            parameters_scope.set_parameter_types(&parameter_types);
-        }
+    fn enter_modifier_definition(&mut self, node: &ir::ModifierDefinition) -> bool {
+        self.enter_scope_for_node_id(node.id());
+        true
+    }
+
+    fn leave_modifier_definition(&mut self, node: &ir::ModifierDefinition) {
+        // Only the parameters are typed: a modifier is not a value, so the
+        // definition itself has no type.
+        self.visit_parameters(&node.parameters);
+        self.binder
+            .set_parameter_types_of_definition(node.id(), &node.parameters);
+        self.leave_scope_for_node_id(node.id());
     }
 
     fn leave_function_type(&mut self, node: &ir::FunctionType) {
@@ -241,10 +237,7 @@ impl Visitor for Pass<'_> {
 
     fn enter_type_name(&mut self, node: &ir::TypeName) -> bool {
         if let ir::TypeName::IdentifierPath(identifier_path) = node {
-            self.resolve_and_check_identifier_path_as_type(
-                identifier_path,
-                IdentifierPathTarget::Type,
-            );
+            self.resolve_and_check_identifier_path(identifier_path, IdentifierPathContext::Type);
             false
         } else {
             true
@@ -282,7 +275,7 @@ impl Visitor for Pass<'_> {
         // reaches zero at the last chain member (before its value subtree is
         // visited), so a mapping nested inside e.g. a function-type value is
         // correctly treated as a new namespace root.
-        if self.language_version >= LanguageVersion::V0_8_18 {
+        if self.binder.language_version() >= LanguageVersion::V0_8_18 {
             if self.nested_mappings_to_skip > 0 {
                 self.nested_mappings_to_skip -= 1;
             } else {
@@ -324,9 +317,9 @@ impl Visitor for Pass<'_> {
 
     fn enter_override_paths(&mut self, items: &ir::OverridePaths) -> bool {
         for identifier_path in items.iter() {
-            self.resolve_and_check_identifier_path_as_type(
+            self.resolve_and_check_identifier_path(
                 identifier_path,
-                IdentifierPathTarget::Contract,
+                IdentifierPathContext::Override,
             );
         }
         false
@@ -343,25 +336,15 @@ impl Visitor for Pass<'_> {
         // Resolve and collect the types of the parameters, saving them in the
         // scope to use in overload disambiguation when invoking an event as a
         // function
-        let mut parameter_types = Vec::new();
         for parameter in node.parameters.iter() {
             // TODO: the data location is not strictly correct, but strings, bytes
             // and structs are allowed as event parameters and they won't type if we
             // pass None here
             let type_id = self.resolve_type_name(&parameter.type_name, Some(DataLocation::Memory));
             self.binder.set_node_type(parameter.id(), type_id);
-            parameter_types.push(type_id);
         }
-
-        let Some(parameters_scope_id) = self.binder.get_parameters_scope_for_definition(node.id())
-        else {
-            unreachable!("EventDefinition does not have associated parameters scope");
-        };
-        let Scope::Parameters(parameters_scope) = self.binder.get_scope_mut(parameters_scope_id)
-        else {
-            unreachable!("scope is not a ParametersScope");
-        };
-        parameters_scope.set_parameter_types(&parameter_types);
+        self.binder
+            .set_parameter_types_of_definition(node.id(), &node.parameters);
 
         self.leave_scope_for_node_id(node.id());
     }
@@ -374,7 +357,8 @@ impl Visitor for Pass<'_> {
     fn leave_error_definition(&mut self, node: &ir::ErrorDefinition) {
         self.mark_user_meta_type_node(node.id());
 
-        // Resolve the types of the parameters
+        // Resolve and collect the types of the parameters, saving them in the
+        // scope to check the arguments of an error construction
         for parameter in node.parameters.iter() {
             // TODO: the data location is not strictly correct, but strings, bytes
             // and structs are allowed as error parameters and they won't type if we
@@ -382,6 +366,9 @@ impl Visitor for Pass<'_> {
             let type_id = self.resolve_type_name(&parameter.type_name, Some(DataLocation::Memory));
             self.binder.set_node_type(parameter.id(), type_id);
         }
+        self.binder
+            .set_parameter_types_of_definition(node.id(), &node.parameters);
+
         self.leave_scope_for_node_id(node.id());
     }
 
@@ -488,11 +475,17 @@ impl Visitor for Pass<'_> {
     fn enter_using_directive(&mut self, node: &ir::UsingDirective) -> bool {
         match &node.clause {
             ir::UsingClause::IdentifierPath(identifier_path) => {
-                self.resolve_identifier_path_as_type(identifier_path);
+                self.resolve_and_check_identifier_path(
+                    identifier_path,
+                    IdentifierPathContext::UsingLibrary,
+                );
             }
             ir::UsingClause::UsingDeconstruction(using_deconstruction) => {
                 for symbol in using_deconstruction.symbols.iter() {
-                    self.resolve_identifier_path_as_type(&symbol.name);
+                    self.resolve_and_check_identifier_path(
+                        &symbol.name,
+                        IdentifierPathContext::UsingFunction,
+                    );
                 }
             }
         }
@@ -513,14 +506,9 @@ impl Visitor for Pass<'_> {
                 };
                 match &node.clause {
                     ir::UsingClause::IdentifierPath(identifier_path) => {
-                        let scope_id =
-                            match self.find_library_scope_id_for_identifier_path(identifier_path) {
-                                Ok(scope_id) => scope_id,
-                                Err(kind) => {
-                                    self.push_diagnostic(identifier_path.last().unwrap(), kind);
-                                    return;
-                                }
-                            };
+                        let Some(scope_id) = self.find_library_scope_id(identifier_path) else {
+                            return;
+                        };
                         UsingDirective::new_single_type(scope_id, type_id)
                     }
                     ir::UsingClause::UsingDeconstruction(using_deconstruction) => {
@@ -537,11 +525,12 @@ impl Visitor for Pass<'_> {
                                         .follow_symbol_aliases(reference.resolution.clone())
                                 });
 
-                            if let Some(kind) = self.validate_using_directive_symbol(&resolution) {
-                                self.push_diagnostic(symbol_name, kind);
-                            }
-
+                            // A rejected name is not attached, which its
+                            // resolution has reported.
                             let definition_ids = resolution.get_definition_ids();
+                            if definition_ids.is_empty() {
+                                continue;
+                            }
                             if let Some(operator) = &symbol.alias {
                                 // Append since `-` can bind a unary and a binary function.
                                 operators
@@ -576,13 +565,8 @@ impl Visitor for Pass<'_> {
                     // only libraries can be attached to all types
                     return;
                 };
-                let scope_id = match self.find_library_scope_id_for_identifier_path(identifier_path)
-                {
-                    Ok(scope_id) => scope_id,
-                    Err(kind) => {
-                        self.push_diagnostic(identifier_path.last().unwrap(), kind);
-                        return;
-                    }
+                let Some(scope_id) = self.find_library_scope_id(identifier_path) else {
+                    return;
                 };
                 UsingDirective::new_all(scope_id)
             }
@@ -603,12 +587,25 @@ impl Visitor for Pass<'_> {
         self.binder.set_node_typing(node.id(), typing);
     }
 
-    fn leave_type_expression(&mut self, node: &ir::TypeExpression) {
+    fn enter_type_expression(&mut self, node: &ir::TypeExpression) -> bool {
+        // Unlike any other type name, the type of `type(L)` may be a library.
+        if let ir::TypeName::IdentifierPath(identifier_path) = &node.type_name {
+            self.resolve_and_check_identifier_path(
+                identifier_path,
+                IdentifierPathContext::TypeExpression,
+            );
+        } else {
+            ir::visitor::accept_type_name(&node.type_name, self);
+        }
+
         let type_id = self.resolve_type_name(&node.type_name, Some(DataLocation::Memory));
         let typing = type_id.map_or(Typing::Unresolved, |type_id| {
             Typing::BuiltIn(InternalBuiltIn::Type(type_id))
         });
         self.binder.set_node_typing(node.id(), typing);
+
+        // We've driven recursion into the children ourselves.
+        false
     }
 
     fn enter_yul_block(&mut self, _node: &ir::YulBlock) -> bool {

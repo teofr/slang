@@ -6,9 +6,9 @@ use slang_solidity_v2_common::versions::LanguageVersion;
 
 use super::literals::numbers;
 use super::{
-    AddressType, ArraySliceType, ArrayType, ByteArrayType, BytesType, ContractType, DataLocation,
-    FixedSizeArrayType, FunctionType, FunctionTypeVisibility, IntegerType, InterfaceType,
-    LiteralKind, Number, StringType, StructType, TupleType, Type, TypeId,
+    AddressType, ArraySliceType, ArrayType, ByteArrayType, BytesType, CallMode, ContractType,
+    DataLocation, FixedSizeArrayType, FunctionType, IntegerType, InterfaceType, LiteralKind,
+    Number, StringType, StructType, TupleType, Type, TypeId,
 };
 use crate::types::{ConversionError, ImplicitlyConvertible};
 
@@ -25,9 +25,6 @@ pub struct TypeRegistry {
     super_types: Map<NodeId, Vec<NodeId>>,
     // Each function type `externalize_function_type` was given, mapped to its
     // answer, identity included.
-    // TODO(v2): externalized types also live on the function definition (p3) and in
-    // member-access typings (p5); keep them only here. A bare reference to a
-    // `public` function should type as internal, as in solc.
     externalized_function_types: Map<TypeId, TypeId>,
     // Each `Inherited`-location struct member type, mapped to its `Storage` form,
     // so a storage layout names one type id whether it is reached through a
@@ -56,7 +53,6 @@ pub struct TypeRegistry {
 }
 
 /// Why a type has no mobile type.
-#[derive(Debug)]
 pub(crate) enum NoMobileType {
     /// A type name or a declaration (a module, or a function declaration
     /// reached through a contract type name) rather than a value.
@@ -240,15 +236,15 @@ impl TypeRegistry {
             }
 
             (Type::Integer(integer_type), Type::FixedPointNumber(fixed_point_type)) => {
-                numbers::integer_type_fits_in_fixed_point(integer_type, fixed_point_type)
+                numbers::integer_type_fits_in_fixed_point(*integer_type, fixed_point_type)
             }
 
             (Type::Literal(LiteralKind::Integer { value }), Type::Integer(integer_type)) => {
-                numbers::integer_literal_fits_in(value, integer_type)
+                numbers::integer_literal_fits_in(value, *integer_type)
             }
 
             (Type::Literal(LiteralKind::HexInteger { value, .. }), Type::Integer(integer_type)) => {
-                numbers::integer_literal_fits_in(&BigInt::from(value.clone()), integer_type)
+                numbers::integer_literal_fits_in(&BigInt::from(value.clone()), *integer_type)
             }
 
             // Non-integer rational literals never implicitly convert to an
@@ -387,20 +383,19 @@ impl TypeRegistry {
             ) => from_width <= to_width,
 
             (Type::Function(from_function_type), Type::Function(to_function_type)) => {
-                // This is full equality except for visibility and mutability
-                // which can be converted to, partially_applied which must be `false`,
+                // This is full equality except for mutability which can be
+                // converted to, the call mode which must have nothing applied,
                 // and definition_id and implicit_receiver_type which can differ.
+                // Each call mode only converts to itself, so a library call
+                // never becomes a function pointer: no type name produces one.
                 //
                 // Note: solc checks that the `from` and `to` function types have
                 // the same call options or bound argument applied in the same way,
                 // but that is not observable from Solidity source code.
                 // Therefore we have a stronger check here that has the same effect
                 // for users.
-                !from_function_type.partially_applied
-                    && !to_function_type.partially_applied
-                    && from_function_type
-                        .visibility
-                        .implicitly_convertible_to(to_function_type.visibility)
+                !from_function_type.call_mode.is_partially_applied()
+                    && from_function_type.call_mode == to_function_type.call_mode
                     && from_function_type
                         .mutability
                         .implicitly_convertible_to(to_function_type.mutability)
@@ -601,16 +596,19 @@ impl TypeRegistry {
         }
     }
 
-    // Changes a function type to have external visibility and its parameters and
+    // Changes a function type to be called externally, with its parameters and
     // results normalized for that (ie. `calldata` location is changed to `memory`),
     // returning the interned result's id, which is the input itself when the
     // type already has that shape. Remembers the pair for
-    // `externalized_function_type_id`.
+    // `externalized_function_type_id`, and answers from it when asked again.
     pub(crate) fn externalize_function_type(&mut self, type_id: TypeId) -> TypeId {
+        if let Some(&externalized_type_id) = self.externalized_function_types.get(&type_id) {
+            return externalized_type_id;
+        }
         let Type::Function(function_type) = self.get_type_by_id(type_id) else {
             unreachable!("can only externalize a function type");
         };
-        if matches!(function_type.visibility, FunctionTypeVisibility::External)
+        if function_type.call_mode.is_external()
             && function_type
                 .parameter_types
                 .iter()
@@ -622,7 +620,7 @@ impl TypeRegistry {
         }
         let function_type = function_type.clone();
         let externalized_function_type = FunctionType {
-            visibility: FunctionTypeVisibility::External,
+            call_mode: CallMode::External,
             parameter_types: function_type
                 .parameter_types
                 .into_iter()
@@ -671,12 +669,31 @@ impl TypeRegistry {
         type_id
     }
 
-    // Marks a function type as partially applied:
-    // - a function from a `using` directive applied on a value
-    // - call options have been pre-applied in an external call
-    pub(crate) fn partially_apply_function_type(&mut self, function_type: FunctionType) -> TypeId {
+    // Changes how a function is called where it is used, eg. binding its first
+    // argument (`a.foo`) or calling it as a library (`L.foo`).
+    pub(crate) fn function_type_with_call_mode(
+        &mut self,
+        function_type: FunctionType,
+        call_mode: CallMode,
+    ) -> TypeId {
         self.register_type(Type::Function(FunctionType {
-            partially_applied: true,
+            call_mode,
+            ..function_type
+        }))
+    }
+
+    // Pre-applies call options to an external function, eg. `c.foo{value: 3}`.
+    pub(crate) fn function_type_with_call_options_applied(
+        &mut self,
+        function_type: FunctionType,
+    ) -> TypeId {
+        debug_assert_eq!(
+            function_type.call_mode,
+            CallMode::External,
+            "call options can only be applied to an external function without them"
+        );
+        self.register_type(Type::Function(FunctionType {
+            call_mode: CallMode::ExternalWithCallOptions,
             ..function_type
         }))
     }
@@ -719,17 +736,16 @@ impl TypeRegistry {
             Type::Function(FunctionType {
                 parameter_types,
                 return_type,
-                visibility,
                 mutability,
+                call_mode,
                 ..
             }) => Type::Function(FunctionType {
                 definition_id: None,
                 implicit_receiver_type: None,
                 parameter_types: parameter_types.clone(),
                 return_type: *return_type,
-                visibility: *visibility,
                 mutability: *mutability,
-                partially_applied: false,
+                call_mode: call_mode.unapplied(),
             }),
 
             Type::Address(_)
@@ -848,8 +864,17 @@ impl TypeRegistry {
                 Ok(self.register_type(Type::Tuple(TupleType { types: mobile_ids })))
             }
             // Matches solc behaviour
-            Type::Function(function_type) if function_type.partially_applied => {
+            Type::Function(function_type) if function_type.call_mode.is_partially_applied() => {
                 Err(NoMobileType::PartiallyAppliedFunction)
+            }
+            // A function value no longer names its declaration once it flows
+            // through an expression, eg. `cond ? f : g`.
+            Type::Function(function_type) if function_type.definition_id.is_some() => {
+                let function_type = FunctionType {
+                    definition_id: None,
+                    ..function_type.clone()
+                };
+                Ok(self.register_type(Type::Function(function_type)))
             }
             // Matches solc behaviour, except for module types
             Type::MetaType(_) | Type::UserMetaType(_) => Err(NoMobileType::NotAValue),
@@ -871,46 +896,6 @@ impl TypeRegistry {
             return Some(right_mobile);
         }
         None
-    }
-
-    /// Return a type that can be stored in the EVM and can hold values of all
-    /// the given types. The first element dictates the type class. Returns
-    /// `None` if the types cannot be reified, they are not compatible, or they don't belong
-    /// in an array literal.
-    ///
-    /// This is used to unify types of literal arrays.
-    /// Only the first element is mobile-typed unconditionally.
-    ///
-    /// Panics if an element has no mobile type: callers must have checked, and
-    /// reported, that every element has one.
-    pub(crate) fn type_of_array_literal(&mut self, type_ids: &[TypeId]) -> Option<TypeId> {
-        let (first_id, rest) = type_ids.split_first()?;
-        if !self.get_type_by_id(*first_id).can_be_array_element() {
-            // TODO(validation) SDR[750]: Error if the element type can't be an array element
-            return None;
-        }
-        let mut element_type_id = self
-            .compute_mobile_type(*first_id)
-            .expect("the caller checks that every element has a mobile type");
-        for &item_type_id in rest {
-            if self.implicitly_convertible_to(item_type_id, element_type_id) {
-                // Item already fits the accumulator
-                continue;
-            }
-            if !self.get_type_by_id(item_type_id).can_be_array_element() {
-                // TODO(validation) SDR[750]: Error if the element type can't be an array element
-                return None;
-            }
-            let item_mobile_type_id = self
-                .compute_mobile_type(item_type_id)
-                .expect("the caller checks that every element has a mobile type");
-            if !self.implicitly_convertible_to(element_type_id, item_mobile_type_id) {
-                // TODO(validation) SDR[1741,1353]: types are not compatible
-                return None;
-            }
-            element_type_id = item_mobile_type_id;
-        }
-        Some(element_type_id)
     }
 
     // Returns true if two parameter lists are indistinguishable for the purpose
