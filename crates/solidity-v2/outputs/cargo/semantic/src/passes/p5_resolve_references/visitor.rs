@@ -4,8 +4,13 @@ use slang_solidity_v2_common::collections::{DefaultWithCapacity, Set};
 use slang_solidity_v2_common::diagnostics::kinds::resolution::{
     IdentifierNotFound, MemberNotFound,
 };
-use slang_solidity_v2_common::diagnostics::kinds::structure::DuplicateNamedArgument;
-use slang_solidity_v2_common::diagnostics::kinds::type_system::EmptyArrayLiteral;
+use slang_solidity_v2_common::diagnostics::kinds::structure::{
+    DuplicateNamedArgument, ReturnValueInModifier,
+};
+use slang_solidity_v2_common::diagnostics::kinds::type_system::{
+    CallOptionsAlreadySet, CallOptionsNotAllowed, CompoundAssignmentToTuple, EmptyArrayLiteral,
+    ModifierOutsideFunctionHeader, WrongReturnValueCount,
+};
 use slang_solidity_v2_ir::ir;
 use slang_solidity_v2_ir::ir::NodeIdentity;
 use slang_solidity_v2_ir::ir::visitor::Visitor;
@@ -13,13 +18,8 @@ use slang_solidity_v2_ir::ir::visitor::Visitor;
 use super::Pass;
 use crate::binder::{Definition, Reference, Resolution, Typing, UsingOperator};
 use crate::built_ins::InternalBuiltIn;
-use crate::passes::common::{
-    IdentifierPathTarget, filter_overridden_definitions, filter_overridden_definitions_by_selector,
-};
-use crate::types::{
-    AddressType, ArraySliceType, ArrayType, BytesType, FixedSizeArrayType, MappingType, MetaType,
-    Number, StringType, TupleType, Type, UserMetaType,
-};
+use crate::passes::common::{IdentifierPathContext, filter_overridden_definitions};
+use crate::types::{AddressType, CallMode, Number, TupleType, Type};
 
 impl Visitor for Pass<'_> {
     fn enter_source_unit(&mut self, node: &ir::SourceUnit) -> bool {
@@ -66,8 +66,10 @@ impl Visitor for Pass<'_> {
     fn leave_inheritance_type(&mut self, node: &ir::InheritanceType) {
         // The arguments of a base contract (eg. `is Base(1)`) are its
         // constructor's, so they are values.
+        // Without parentheses, the arguments are given elsewhere.
         if let Some(arguments) = &node.arguments {
-            self.check_positional_argument_values(arguments);
+            let argument_types = self.collect_positional_argument_types(arguments);
+            self.check_arguments_of_inheritance_type(node, arguments, argument_types.as_deref());
         }
     }
 
@@ -90,8 +92,9 @@ impl Visitor for Pass<'_> {
     }
 
     fn enter_function_definition(&mut self, node: &ir::FunctionDefinition) -> bool {
+        let is_constructor = matches!(node.kind, ir::FunctionKind::Constructor);
         for modifier_invocation in node.attributes.modifier_invocations.iter() {
-            self.resolve_modifier_invocation(modifier_invocation);
+            self.resolve_modifier_invocation(modifier_invocation, is_constructor);
         }
 
         self.enter_scope_for_node_id(node.id());
@@ -99,6 +102,15 @@ impl Visitor for Pass<'_> {
     }
 
     fn leave_function_definition(&mut self, node: &ir::FunctionDefinition) {
+        self.leave_scope_for_node_id(node.id());
+    }
+
+    fn enter_modifier_definition(&mut self, node: &ir::ModifierDefinition) -> bool {
+        self.enter_scope_for_node_id(node.id());
+        true
+    }
+
+    fn leave_modifier_definition(&mut self, node: &ir::ModifierDefinition) {
         self.leave_scope_for_node_id(node.id());
     }
 
@@ -122,10 +134,10 @@ impl Visitor for Pass<'_> {
 
     fn leave_modifier_invocation(&mut self, node: &ir::ModifierInvocation) {
         // Both a modifier's arguments and, on a constructor, a base
-        // constructor's are values.
-        if let Some(arguments) = &node.arguments {
-            self.check_positional_argument_values(arguments);
-        }
+        // constructor's are values. A bare invocation passes none.
+        let arguments = node.arguments.as_deref().unwrap_or_default();
+        let argument_types = self.collect_positional_argument_types(arguments);
+        self.check_arguments_of_modifier_invocation(node, arguments, argument_types.as_deref());
     }
 
     fn leave_state_variable_definition(&mut self, node: &ir::StateVariableDefinition) {
@@ -213,6 +225,11 @@ impl Visitor for Pass<'_> {
                 // follow through in order to get to the actual typing.
                 let followed_resolution = self.binder.follow_symbol_aliases(resolution.clone());
                 let typing = self.typing_of_resolution(&followed_resolution);
+                if matches!(typing, Typing::Unresolved)
+                    && self.resolves_to_modifier(&followed_resolution)
+                {
+                    self.push_diagnostic(identifier, ModifierOutsideFunctionHeader);
+                }
                 self.binder.set_node_typing(identifier.id(), typing);
 
                 // Finally, create the reference for the identifier.
@@ -269,8 +286,18 @@ impl Visitor for Pass<'_> {
     }
 
     fn leave_assignment_expression(&mut self, node: &ir::AssignmentExpression) {
-        let type_id = self.check_type_of_value_expression(&node.left_operand);
+        let type_id = self.check_type_of_assignment_target(&node.left_operand);
         self.check_lvalues_under(&node.left_operand);
+
+        // Only a plain assignment destructures a tuple.
+        // A target that failed to type has been reported already.
+        if !matches!(node.operator, ir::AssignmentExpressionOperator::Equal(_))
+            && type_id
+                .is_some_and(|type_id| matches!(self.types.get_type_by_id(type_id), Type::Tuple(_)))
+        {
+            self.push_diagnostic(node, CompoundAssignmentToTuple);
+        }
+
         self.check_type_of_value_expression(&node.right_operand);
         // TODO(validation) SDR[59]: check that the type of right_operand can be applied
         // to the left by means of the operator
@@ -465,56 +492,18 @@ impl Visitor for Pass<'_> {
         // we need to resolve the identifier at this point that we already have
         // typing information of the operand expression
         let operand_typing = self.check_typing_of_expression(&node.operand).clone();
-        let member_resolution =
-            self.resolve_symbol_in_typing(&operand_typing, node.member.unparse());
-        // `super.f` sees the bases' functions as declared. Any other member,
-        // whether reached through a contract value or a type name, collapses
-        // by selector.
-        let resolution = if matches!(operand_typing, Typing::Super(_)) {
-            filter_overridden_definitions(self.binder, self.types, member_resolution)
-        } else {
-            filter_overridden_definitions_by_selector(self.binder, self.types, member_resolution)
-        };
-
-        // If the operand is either `this` or a contract/interface reference
-        // type, then resolve the member typing as a contract member. This
-        // handles public getters and visibility changes for public methods.
-        let typing = if self.typing_is_contract_reference(&operand_typing) {
-            self.typing_of_resolution_as_contract_member(&resolution)
-        } else {
-            self.typing_of_resolution(&resolution)
-        };
-
-        // Special cases: see `adjust_member_access_type_for_operand`
-        let typing = match typing {
-            Typing::Resolved(type_id) => Typing::Resolved(
-                self.adjust_member_access_type_for_operand(type_id, &operand_typing),
-            ),
-            Typing::This(type_id) => {
-                Typing::This(self.adjust_member_access_type_for_operand(type_id, &operand_typing))
-            }
-            Typing::Undetermined(type_ids) => Typing::Undetermined(
-                type_ids
-                    .into_iter()
-                    .map(|type_id| {
-                        self.adjust_member_access_type_for_operand(type_id, &operand_typing)
-                    })
-                    .collect(),
-            ),
-            Typing::Unresolved
-            | Typing::BuiltIn(_)
-            | Typing::NewExpression(_)
-            | Typing::Super(_) => typing,
-        };
-
-        // Store the typing
+        let operand_is_unresolved = matches!(operand_typing, Typing::Unresolved);
+        let context = self.member_context(&operand_typing);
+        let resolution = self.resolve_member(context, node.member.unparse());
+        let typing = self.typing_of_member(context, &resolution);
+        if matches!(typing, Typing::Unresolved) && self.resolves_to_modifier(&resolution) {
+            self.push_diagnostic(node, ModifierOutsideFunctionHeader);
+        }
         self.binder.set_node_typing(node.id(), typing);
 
         // A member the operand's type does not provide. An operand that did
         // not resolve is already reported, so it is not reported again here.
-        if matches!(resolution, Resolution::Unresolved)
-            && !matches!(operand_typing, Typing::Unresolved)
-        {
+        if matches!(resolution, Resolution::Unresolved) && !operand_is_unresolved {
             let name = node.member.unparse().to_owned();
             self.push_diagnostic(&node.member, MemberNotFound { name });
         }
@@ -537,100 +526,10 @@ impl Visitor for Pass<'_> {
         // The operand may name a type, in which case indexing it names the
         // array type of it (eg. the `uint[]` in `abi.decode(data, (uint[]))`).
         let typing = match self.check_type_of_value_or_type_name_expression(&node.operand) {
-            Some(operand_type_id) => {
-                match self.types.get_type_by_id(operand_type_id) {
-                    Type::Array(ArrayType {
-                        element_type,
-                        location,
-                    }) => {
-                        let (element_type, location) = (*element_type, *location);
-                        if node.is_slice {
-                            // A range index of a (calldata) array is a slice.
-                            self.slice_typing(operand_type_id, location)
-                        } else {
-                            Typing::Resolved(element_type)
-                        }
-                    }
-                    Type::FixedSizeArray(FixedSizeArrayType { element_type, .. }) => {
-                        // TODO(validation) SDR[58]: for fixed-size arrays, if the
-                        // index is resolvable at compile time we should check for
-                        // out-of-bounds accesses. Fixed-size arrays aren't
-                        // dynamically sized, so they can't be sliced.
-                        let element_type = *element_type;
-                        if node.is_slice {
-                            Typing::Unresolved
-                        } else {
-                            Typing::Resolved(element_type)
-                        }
-                    }
-                    Type::ByteArray(_) => {
-                        if node.is_slice {
-                            Typing::Unresolved
-                        } else {
-                            Typing::Resolved(self.types.bytes1())
-                        }
-                    }
-                    Type::Bytes(BytesType { location }) => {
-                        if node.is_slice {
-                            self.slice_typing(operand_type_id, *location)
-                        } else {
-                            Typing::Resolved(self.types.bytes1())
-                        }
-                    }
-                    Type::String(StringType { location }) => {
-                        if node.is_slice {
-                            // `string` can be sliced in calldata, but not indexed.
-                            self.slice_typing(operand_type_id, *location)
-                        } else {
-                            Typing::Unresolved
-                        }
-                    }
-                    Type::ArraySlice(ArraySliceType { array_type_id }) => {
-                        let array_type_id = *array_type_id;
-                        if node.is_slice {
-                            // Re-slicing a slice yields the same slice type.
-                            Typing::Resolved(operand_type_id)
-                        } else {
-                            // Indexing a slice yields its array's element type.
-                            match self.types.get_type_by_id(array_type_id) {
-                                Type::Array(ArrayType { element_type, .. }) => {
-                                    Typing::Resolved(*element_type)
-                                }
-                                Type::Bytes(_) => Typing::Resolved(self.types.bytes1()),
-                                _ => Typing::Unresolved,
-                            }
-                        }
-                    }
-                    Type::Mapping(MappingType { value_type_id, .. }) => {
-                        if node.is_slice {
-                            Typing::Unresolved
-                        } else {
-                            Typing::Resolved(*value_type_id)
-                        }
-                    }
-                    // Indexing a meta-type creates the meta-type of an array,
-                    // eg. the `uint[]` in `abi.decode(data, (uint[]))` or the
-                    // fixed-size `uint[3]`.
-                    Type::MetaType(MetaType {
-                        type_id: element_type,
-                    }) => self.typing_of_indexed_meta_type(*element_type, node.start.as_ref()),
-                    // Indexing a user meta-type likewise creates the meta-type
-                    // of an array (eg. `MyStruct[]`).
-                    Type::UserMetaType(UserMetaType { definition_id }) => {
-                        let definition_id = *definition_id;
-                        if let Some(operand_type) = self.type_of_definition(definition_id) {
-                            let element_type = self.types.register_type(operand_type);
-                            self.typing_of_indexed_meta_type(element_type, node.start.as_ref())
-                        } else {
-                            Typing::Unresolved
-                        }
-                    }
-                    _ => {
-                        // TODO(validation) SDR[45]: the operand is not indexable
-                        Typing::Unresolved
-                    }
-                }
+            Some(operand_type_id) if node.is_slice => {
+                self.typing_of_slice_expression(node, operand_type_id)
             }
+            Some(operand_type_id) => self.typing_of_index_expression(node, operand_type_id),
             None => Typing::Unresolved,
         };
         self.binder.set_node_typing(node.id(), typing);
@@ -684,17 +583,42 @@ impl Visitor for Pass<'_> {
         // overload set has to survive to the enclosing call.
         let operand_typing = self.raw_typing_of_expression(&node.operand).clone();
 
-        // Pre-applying call options (eg. `foo{value: 3}`) partially applies the
-        // function.
-        let typing = match operand_typing.as_type_id() {
-            Some(type_id) => match self.types.get_type_by_id(type_id) {
-                Type::Function(function_type) => {
-                    let function_type = function_type.clone();
-                    Typing::Resolved(self.types.partially_apply_function_type(function_type))
+        let operand_typing = match self.call_options_allowed(&operand_typing) {
+            Some(true) => {
+                if is_call_options_expression(&node.operand) {
+                    self.push_diagnostic(node, CallOptionsAlreadySet);
                 }
-                _ => operand_typing,
-            },
+                operand_typing
+            }
+            Some(false) => {
+                self.push_diagnostic(node, CallOptionsNotAllowed);
+                operand_typing
+            }
+            // The operand is not a function at all (eg. `a{gas: 1}` on a value).
+            // It is not passed on, or the enclosing call would report it again.
+            None if !matches!(operand_typing, Typing::Unresolved) => {
+                self.push_diagnostic(node, CallOptionsNotAllowed);
+                Typing::Unresolved
+            }
             None => operand_typing,
+        };
+
+        // Pre-applying call options to an external function (eg. `c.f{value: 3}`)
+        // partially applies it. Any other operand keeps its typing.
+        let typing = match operand_typing
+            .as_type_id()
+            .map(|type_id| self.types.get_type_by_id(type_id))
+        {
+            Some(Type::Function(function_type))
+                if function_type.call_mode == CallMode::External =>
+            {
+                let function_type = function_type.clone();
+                Typing::Resolved(
+                    self.types
+                        .function_type_with_call_options_applied(function_type),
+                )
+            }
+            _ => operand_typing,
         };
         self.binder.set_node_typing(node.id(), typing);
     }
@@ -712,8 +636,8 @@ impl Visitor for Pass<'_> {
     fn visit_super_keyword(&mut self, node: &ir::SuperKeyword) {
         // `super` is anchored at the contract it is written in, which is the
         // lexical one here; the contract being compiled decides the
-        // linearisation the enclosing contract is searched in. A library is in no
-        // linearisation, so it encloses nothing.
+        // linearisation the enclosing contract is searched in. A library can't
+        // be inherited from, so it encloses nothing.
         let enclosing_contract = self.current_contract_node_id().filter(|node_id| {
             matches!(
                 self.binder
@@ -747,12 +671,15 @@ impl Visitor for Pass<'_> {
 
     fn enter_emit_statement(&mut self, node: &ir::EmitStatement) -> bool {
         // Resolved on entering, since leaving reads the event's reference.
-        self.resolve_emit_or_revert_target(&node.event, IdentifierPathTarget::Event);
+        self.resolve_emit_or_revert_target(&node.event, IdentifierPathContext::Event);
         true
     }
 
     fn leave_emit_statement(&mut self, node: &ir::EmitStatement) {
-        let event_reference_id = node.event.last().unwrap().id();
+        // TODO(validation) SDR[1657]: an `emit` has to name an event. The
+        // arguments of anything else are not checked.
+        let event_name = node.event.last().unwrap();
+        let event_reference_id = event_name.id();
         let event_resolution = self.followed_resolution_of_reference(event_reference_id);
         match &node.arguments {
             ir::ArgumentsDeclaration::PositionalArguments(positional_arguments) => {
@@ -761,18 +688,34 @@ impl Visitor for Pass<'_> {
                 // type cannot select an overload, so disambiguation is skipped
                 // rather than reported on top of the argument's own failure.
                 let argument_types = self.collect_positional_argument_types(positional_arguments);
-                if let (Some(Resolution::Ambiguous(definition_ids)), Some(argument_types)) =
-                    (&event_resolution, &argument_types)
-                {
-                    let overload_match = self
-                        .lookup_event_matching_positional_arguments(definition_ids, argument_types);
-                    let candidate =
-                        self.select_event_overload(node.event.last().unwrap(), overload_match);
-                    if let Some(candidate) = candidate {
-                        // update resolved definition
-                        self.binder
-                            .fixup_reference(event_reference_id, Resolution::Definition(candidate));
+                match (&event_resolution, &argument_types) {
+                    (Some(Resolution::Ambiguous(definition_ids)), Some(argument_types)) => {
+                        // An overload is only selected if it accepts the
+                        // arguments, so they need no further checks.
+                        let overload_match = self.lookup_event_matching_positional_arguments(
+                            definition_ids,
+                            argument_types,
+                        );
+                        let candidate = self.select_event_overload(event_name, overload_match);
+                        if let Some(candidate) = candidate {
+                            // update resolved definition
+                            self.binder.fixup_reference(
+                                event_reference_id,
+                                Resolution::Definition(candidate),
+                            );
+                        }
                     }
+                    (Some(Resolution::Definition(definition_id)), _)
+                        if self.is_event_definition(*definition_id) =>
+                    {
+                        self.check_positional_arguments_of_event_or_error(
+                            event_name,
+                            *definition_id,
+                            positional_arguments,
+                            argument_types.as_deref(),
+                        );
+                    }
+                    _ => {}
                 }
             }
             ir::ArgumentsDeclaration::NamedArguments(named_arguments) => {
@@ -780,10 +723,11 @@ impl Visitor for Pass<'_> {
                 let argument_types = self.collect_named_argument_types(named_arguments);
                 let definition_id = match (&event_resolution, &argument_types) {
                     (Some(Resolution::Ambiguous(definition_ids)), Some(argument_types)) => {
+                        // An overload is only selected if it accepts the
+                        // arguments, so they need no further checks.
                         let overload_match = self
                             .lookup_event_matching_named_arguments(definition_ids, argument_types);
-                        let candidate =
-                            self.select_event_overload(node.event.last().unwrap(), overload_match);
+                        let candidate = self.select_event_overload(event_name, overload_match);
                         if let Some(candidate) = candidate {
                             // update resolved definition
                             self.binder.fixup_reference(
@@ -793,7 +737,17 @@ impl Visitor for Pass<'_> {
                         }
                         candidate
                     }
-                    (Some(Resolution::Definition(definition_id)), _) => Some(*definition_id),
+                    (Some(Resolution::Definition(definition_id)), _) => {
+                        if self.is_event_definition(*definition_id) {
+                            self.check_named_arguments_of_event_or_error(
+                                event_name,
+                                *definition_id,
+                                named_arguments,
+                                argument_types.as_deref(),
+                            );
+                        }
+                        Some(*definition_id)
+                    }
                     _ => None,
                 };
                 // resolve names in named arguments
@@ -804,25 +758,41 @@ impl Visitor for Pass<'_> {
 
     fn enter_revert_statement(&mut self, node: &ir::RevertStatement) -> bool {
         // Resolved on entering, since leaving reads the error's reference.
-        self.resolve_emit_or_revert_target(&node.error, IdentifierPathTarget::Error);
+        self.resolve_emit_or_revert_target(&node.error, IdentifierPathContext::Error);
         true
     }
 
     fn leave_revert_statement(&mut self, node: &ir::RevertStatement) {
+        let error_name = node.error.last().unwrap();
+        let definition_id = self
+            .followed_resolution_of_reference(error_name.id())
+            .and_then(|resolution| resolution.as_definition_id());
+        // TODO(validation) SDR[802]: a `revert` has to name an error. The
+        // arguments of anything else are not checked.
+        let error_id = definition_id.filter(|&id| self.is_error_definition(id));
         match &node.arguments {
             ir::ArgumentsDeclaration::PositionalArguments(positional_arguments) => {
-                // Collect the argument types to ensure all of them type to a value
-                // TODO(validation): check that the types match the error definition
-                self.collect_positional_argument_types(positional_arguments);
+                let argument_types = self.collect_positional_argument_types(positional_arguments);
+                if let Some(error_id) = error_id {
+                    self.check_positional_arguments_of_event_or_error(
+                        error_name,
+                        error_id,
+                        positional_arguments,
+                        argument_types.as_deref(),
+                    );
+                }
             }
             ir::ArgumentsDeclaration::NamedArguments(named_arguments) => {
-                // Collect the argument types to ensure all of them type to a value
-                // TODO(validation): check that the types match the error definition
-                self.collect_named_argument_types(named_arguments);
-                let definition_id = self
-                    .followed_resolution_of_reference(node.error.last().unwrap().id())
-                    .and_then(|resolution| resolution.as_definition_id());
+                let argument_types = self.collect_named_argument_types(named_arguments);
                 self.resolve_named_arguments(named_arguments, definition_id);
+                if let Some(error_id) = error_id {
+                    self.check_named_arguments_of_event_or_error(
+                        error_name,
+                        error_id,
+                        named_arguments,
+                        argument_types.as_deref(),
+                    );
+                }
             }
         }
     }
@@ -846,8 +816,29 @@ impl Visitor for Pass<'_> {
     }
 
     fn leave_return_statement(&mut self, node: &ir::ReturnStatement) {
-        if let Some(expression) = &node.expression {
-            self.check_type_of_value_expression(expression);
+        let returned_type_id = if let Some(expression) = &node.expression {
+            let type_id = self.check_type_of_value_expression(expression);
+            if self.is_in_modifier_scope() {
+                self.push_diagnostic(node, ReturnValueInModifier);
+            }
+            type_id
+        } else {
+            Some(self.types.void())
+        };
+        if let Some(returned_type_id) = returned_type_id
+            && let Some(function_id) = self.current_function_node_id()
+            && let Some(type_id) = self.binder.node_typing(function_id).as_type_id()
+            && let Type::Function(function_type) = self.types.get_type_by_id(type_id)
+        {
+            let value_count = |type_id| match self.types.get_type_by_id(type_id) {
+                Type::Tuple(tuple) => tuple.types.len(),
+                _ => 1,
+            };
+            let given = value_count(returned_type_id);
+            let expected = value_count(function_type.return_type);
+            if given != expected {
+                self.push_diagnostic(node, WrongReturnValueCount { given, expected });
+            }
         }
     }
 
@@ -898,5 +889,17 @@ impl Visitor for Pass<'_> {
             }
         }
         true
+    }
+}
+
+/// Whether `node` is a call options expression, seen through parentheses.
+fn is_call_options_expression(node: &ir::Expression) -> bool {
+    match node {
+        ir::Expression::CallOptionsExpression(_) => true,
+        ir::Expression::TupleExpression(tuple) if tuple.items.len() == 1 => tuple.items[0]
+            .expression
+            .as_ref()
+            .is_some_and(is_call_options_expression),
+        _ => false,
     }
 }

@@ -4,16 +4,18 @@ use slang_solidity_v2_common::nodes::NodeId;
 
 use super::binder::{Binder, Definition, Typing};
 use super::types::{
-    AddressType, ArrayType, BytesType, ContractType, DataLocation, FunctionTypeVisibility,
+    AddressType, ArrayType, BytesType, CallMode, ContractType, DataLocation, FunctionType,
     MetaType, TupleType, Type, TypeId, TypeRegistry, UserDefinedValueType, UserMetaType,
 };
 
+mod arguments;
 mod availability;
 #[path = "availability_specifiers.generated.rs"]
 mod availability_specifiers;
 #[path = "internal.generated.rs"]
 mod internal;
 
+pub(crate) use arguments::BuiltInOverloadMatch;
 pub(crate) use availability::is_built_in_available;
 pub(crate) use availability_specifiers::built_in_specifiers;
 pub use internal::InternalBuiltIn;
@@ -23,10 +25,8 @@ pub use internal::InternalBuiltIn;
 pub(crate) enum BuiltInCallError {
     /// The call is invalid, and this is the diagnostic to report for it.
     Diagnostic(DiagnosticKind),
-    /// The call is invalid, but no diagnostic is implemented for it yet. The
-    /// `TODO(validation)` comment at each site tracks what is missing.
-    // TODO: remove when proper diagnostics are implemented
-    NotReportedYet,
+    /// The arguments of the call are invalid, which checking them reports.
+    InvalidArguments,
     /// A type the call depends on failed to resolve. That failure is reported
     /// where it happens, and the call has no result type only as a
     /// consequence, so reporting again here would just cascade.
@@ -284,10 +284,77 @@ impl<'a> BuiltInsResolver<'a> {
         }
     }
 
+    /// The members of a function value depend on how it is called:
+    /// - an external function has an address and a selector;
+    /// - a library call has no address of its own, only the selector of the
+    ///   function it names;
+    /// - an internal function only has a selector when it names a `public` or
+    ///   `external` function of another contract, eg. `B.f` or `super.f` in a
+    ///   contract deriving from `B`.
+    ///
+    /// A function value that does not name its declaration (eg. the result of
+    /// a conditional) has no selector unless it is external.
+    fn lookup_member_of_function_type(
+        &self,
+        function_type: &FunctionType,
+        symbol: &str,
+        current_contract_id: Option<NodeId>,
+    ) -> Option<InternalBuiltIn> {
+        match symbol {
+            "address" => function_type
+                .call_mode
+                .is_external()
+                .then_some(InternalBuiltIn::FunctionAddress),
+            "selector" => {
+                match function_type.call_mode {
+                    CallMode::External | CallMode::ExternalWithCallOptions => true,
+                    CallMode::Delegate { .. } => function_type.definition_id.is_some(),
+                    CallMode::Internal { .. } => {
+                        function_type.definition_id.is_some_and(|definition_id| {
+                            // `public` functions are typed with an internal call
+                            // mode by default, but they expose a selector if
+                            // queried outside the contract/library they are defined
+                            // in.
+                            self.is_externally_visible_function_of_another_contract(
+                                definition_id,
+                                current_contract_id,
+                            )
+                        })
+                    }
+                }
+                .then_some(InternalBuiltIn::FunctionSelector)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `definition_id` is a `public` or `external` function declared
+    /// in a contract other than `current_contract_id`.
+    fn is_externally_visible_function_of_another_contract(
+        &self,
+        definition_id: NodeId,
+        current_contract_id: Option<NodeId>,
+    ) -> bool {
+        let Some(current_contract_id) = current_contract_id else {
+            return false;
+        };
+        matches!(
+            self.binder.find_definition_by_id(definition_id),
+            Some(Definition::Function(function_definition))
+                if function_definition.ir_node.is_externally_visible()
+        ) && self
+            .binder
+            .enclosing_definition_node_id(definition_id)
+            .is_some_and(|contract_id| contract_id != current_contract_id)
+    }
+
+    /// Looks up the built-in member `symbol` of a value of type `type_id`,
+    /// accessed from within `current_contract_id` (if any).
     pub(crate) fn lookup_member_of_type_id(
         &self,
         type_id: TypeId,
         symbol: &str,
+        current_contract_id: Option<NodeId>,
     ) -> Option<InternalBuiltIn> {
         let type_ = self.types.get_type_by_id(type_id);
         match type_ {
@@ -315,7 +382,7 @@ impl<'a> BuiltInsResolver<'a> {
                 "length" => Some(InternalBuiltIn::Length),
                 "pop" if *location == DataLocation::Storage => Some(InternalBuiltIn::ArrayPop),
                 "push" if *location == DataLocation::Storage => {
-                    Some(InternalBuiltIn::ArrayPush(self.types.uint8()))
+                    Some(InternalBuiltIn::ArrayPush(self.types.bytes1()))
                 }
                 _ => None,
             },
@@ -327,16 +394,8 @@ impl<'a> BuiltInsResolver<'a> {
                 "length" => Some(InternalBuiltIn::Length),
                 _ => None,
             },
-            Type::Function(ftype) => {
-                if ftype.is_externally_visible() {
-                    match symbol {
-                        "address" => Some(InternalBuiltIn::FunctionAddress),
-                        "selector" => Some(InternalBuiltIn::FunctionSelector),
-                        _ => None,
-                    }
-                } else {
-                    None
-                }
+            Type::Function(function_type) => {
+                self.lookup_member_of_function_type(function_type, symbol, current_contract_id)
             }
             Type::Integer(_) => None,
             Type::Literal(_) => None,
@@ -356,8 +415,9 @@ impl<'a> BuiltInsResolver<'a> {
             // The meta-type of a named user definition exposes the built-in
             // members of that definition (eg. `MyError.selector`,
             // `MyUDVT.wrap`). Its *namespace* members (eg. enum variants,
-            // library functions) are resolved in `resolve_symbol_in_type`,
-            // which has the scope-resolution machinery this resolver lacks.
+            // library functions) are resolved in `resolve_member`, in
+            // `p5_resolve_references`, which has the scope-resolution machinery
+            // this resolver lacks.
             Type::UserMetaType(UserMetaType { definition_id }) => self
                 .binder
                 .find_definition_by_id(*definition_id)
@@ -498,7 +558,13 @@ impl<'a> BuiltInsResolver<'a> {
             return Err(BuiltInCallError::UnresolvedDependency);
         };
         let type_id = match built_in {
-            InternalBuiltIn::AbiDecode => self.type_of_abi_decode(argument_types)?,
+            InternalBuiltIn::AbiDecode => {
+                let [_, types] = argument_types else {
+                    return Err(BuiltInCallError::InvalidArguments);
+                };
+                self.decoded_type_of(*types)
+                    .ok_or(BuiltInCallError::InvalidArguments)?
+            }
             InternalBuiltIn::AbiEncode => self.types.bytes_memory(),
             InternalBuiltIn::AbiEncodeCall => {
                 self.externalize_encode_call_callee(argument_types);
@@ -570,66 +636,58 @@ impl<'a> BuiltInsResolver<'a> {
     }
 
     /// Interns the externalized type of an `External` callee for the AST to look up.
-    /// A `Public` function value was named without a receiver, so it is internal; a
-    /// declaration reached through a type name already carries its externalized type.
+    /// A `public` function named without a receiver is called internally; a
+    /// declaration reached through a type name was already externalized by p3.
     fn externalize_encode_call_callee(&mut self, argument_types: &[TypeId]) {
         let Some(&callee) = argument_types.first() else {
             return;
         };
         if let Type::Function(function_type) = self.types.get_type_by_id(callee)
-            && function_type.visibility == FunctionTypeVisibility::External
+            && function_type.call_mode == CallMode::External
         {
             self.types.externalize_function_type(callee);
         }
     }
 
-    fn type_of_abi_decode(
-        &mut self,
-        argument_types: &[TypeId],
-    ) -> Result<TypeId, BuiltInCallError> {
-        // TODO(validation): report an error when `abi.decode` is not given
-        // exactly two arguments.
-        let [_, type_id] = argument_types else {
-            return Err(BuiltInCallError::NotReportedYet);
-        };
-
+    /// The type `abi.decode` decodes to, given the type of its second
+    /// argument, which names the types to decode. Returns `None` when it is
+    /// not a type name or a tuple of type names.
+    pub(crate) fn decoded_type_of(&mut self, type_id: TypeId) -> Option<TypeId> {
         // `abi.decode(data, (T))`: a single-element tuple collapses to the
         // meta-type of `T`, which decodes to `T` itself.
-        if let Some(decoded) = self.type_denoted_by_meta_type(*type_id) {
-            return Ok(decoded);
+        if let Some(decoded) = self.decoded_type_of_meta_type(type_id) {
+            return Some(decoded);
         }
 
         // `abi.decode(data, (T1, T2, ...))`: a tuple of meta-types decodes to
-        // the tuple of the types they denote. Note a *nested* tuple element is
-        // not a type name and does not decode (matching solc, which rejects
-        // eg. `abi.decode(data, (uint, (bool, bool)))`).
-        if let Type::Tuple(TupleType { types }) = self.types.get_type_by_id(*type_id) {
-            let element_ids = types.clone();
-            let mut decoded = Vec::with_capacity(element_ids.len());
-            for element_id in element_ids {
-                let Some(element) = self.type_denoted_by_meta_type(element_id) else {
-                    // TODO(validation) SDR[42]: report an error when a tuple
-                    // element is not a type name (eg. `abi.decode(b, (uint, 5))`).
-                    return Err(BuiltInCallError::NotReportedYet);
-                };
-                decoded.push(element);
-            }
-            return Ok(self
-                .types
-                .register_type(Type::Tuple(TupleType { types: decoded })));
+        // the tuple of the types they denote. A nested tuple element is not a
+        // type name, eg. in `abi.decode(data, (uint, (bool, bool)))`.
+        let Type::Tuple(TupleType { types }) = self.types.get_type_by_id(type_id) else {
+            return None;
+        };
+        let element_ids = types.clone();
+        let mut decoded = Vec::with_capacity(element_ids.len());
+        for element_id in element_ids {
+            decoded.push(self.decoded_type_of_meta_type(element_id)?);
         }
-
-        // TODO(validation) SDR[42]: report an error when the second argument
-        // is not a type or a tuple of types.
-        Err(BuiltInCallError::NotReportedYet)
+        Some(
+            self.types
+                .register_type(Type::Tuple(TupleType { types: decoded })),
+        )
     }
 
-    /// Returns the value type a meta-type denotes: `type(T)` unwraps to `T`,
-    /// and the meta-type of a named definition to the definition's type.
+    /// Returns the type a meta-type decodes to: `type(T)` unwraps to `T`, and
+    /// the meta-type of a named definition to the definition's type. An
+    /// `address` decodes as `address payable`, which a type argument cannot
+    /// spell.
     /// Returns `None` when `type_id` is not a meta-type.
-    fn type_denoted_by_meta_type(&mut self, type_id: TypeId) -> Option<TypeId> {
+    fn decoded_type_of_meta_type(&mut self, type_id: TypeId) -> Option<TypeId> {
         match self.types.get_type_by_id(type_id) {
-            Type::MetaType(MetaType { type_id }) => Some(*type_id),
+            Type::MetaType(MetaType { type_id }) => Some(if *type_id == self.types.address() {
+                self.types.address_payable()
+            } else {
+                *type_id
+            }),
             Type::UserMetaType(UserMetaType { definition_id }) => {
                 let definition_id = *definition_id;
                 let definition = self.binder.find_definition_by_id(definition_id)?;

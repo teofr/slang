@@ -142,6 +142,16 @@ mod built_ins {
     }
 
     #[test]
+    fn bytes_push() -> Result<()> {
+        run("built_ins", "bytes_push")
+    }
+
+    #[test]
+    fn empty_named_arguments() -> Result<()> {
+        run("built_ins", "empty_named_arguments")
+    }
+
+    #[test]
     fn erc7201() -> Result<()> {
         run("built_ins", "erc7201")
     }
@@ -388,6 +398,11 @@ mod contracts {
     }
 
     #[test]
+    fn overloaded_short_hex_literal_to_fixed_bytes() -> Result<()> {
+        run("contracts", "overloaded_short_hex_literal_to_fixed_bytes")
+    }
+
+    #[test]
     fn overloaded_string_literal_skips_calldata() -> Result<()> {
         run("contracts", "overloaded_string_literal_skips_calldata")
     }
@@ -408,6 +423,11 @@ mod contracts {
     }
 
     #[test]
+    fn public_getter_and_inherited_function() -> Result<()> {
+        run("contracts", "public_getter_and_inherited_function")
+    }
+
+    #[test]
     fn public_getter_functions() -> Result<()> {
         run("contracts", "public_getter_functions")
     }
@@ -415,6 +435,26 @@ mod contracts {
     #[test]
     fn public_getter_members() -> Result<()> {
         run("contracts", "public_getter_members")
+    }
+
+    #[test]
+    fn public_getter_named_arguments() -> Result<()> {
+        run("contracts", "public_getter_named_arguments")
+    }
+
+    #[test]
+    fn public_getter_overloaded_library_only() -> Result<()> {
+        run("contracts", "public_getter_overloaded_library_only")
+    }
+
+    #[test]
+    fn public_getter_overloaded_named() -> Result<()> {
+        run("contracts", "public_getter_overloaded_named")
+    }
+
+    #[test]
+    fn public_getter_overloaded_positional() -> Result<()> {
+        run("contracts", "public_getter_overloaded_positional")
     }
 
     #[test]
@@ -463,6 +503,14 @@ mod contracts {
     }
 
     #[test]
+    fn selector_via_contract_name_skips_private_overload() -> Result<()> {
+        run(
+            "contracts",
+            "selector_via_contract_name_skips_private_overload",
+        )
+    }
+
+    #[test]
     fn state_var_override() -> Result<()> {
         run("contracts", "state_var_override")
     }
@@ -500,6 +548,11 @@ mod contracts {
     #[test]
     fn super_skips_unimplemented() -> Result<()> {
         run("contracts", "super_skips_unimplemented")
+    }
+
+    #[test]
+    fn super_skips_unimplemented_overload() -> Result<()> {
+        run("contracts", "super_skips_unimplemented_overload")
     }
 
     #[test]
@@ -1081,6 +1134,11 @@ mod libraries {
     }
 
     #[test]
+    fn overloaded_storage_argument_skips_calldata() -> Result<()> {
+        run("libraries", "overloaded_storage_argument_skips_calldata")
+    }
+
+    #[test]
     fn overloaded_via_type_name() -> Result<()> {
         run("libraries", "overloaded_via_type_name")
     }
@@ -1445,6 +1503,11 @@ mod using {
     #[test]
     fn for_fixed_arrays() -> Result<()> {
         run("using", "for_fixed_arrays")
+    }
+
+    #[test]
+    fn function_type_attached_to_private_function() -> Result<()> {
+        run("using", "function_type_attached_to_private_function")
     }
 
     #[test]

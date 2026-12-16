@@ -56,9 +56,8 @@ fn get_contract_to_bases_map(binder: &Binder) -> Map<String, Vec<String>> {
 #[test]
 fn test_valid_linearisations() {
     const CONTENTS: &str = r#"
-pragma solidity *;
 // SPDX-License-Identifier: UNLICENSED
-pragma solidity ^0.8.29;
+pragma solidity *;
 
 contract D is A, B {}
 interface C {}
@@ -145,6 +144,7 @@ contract Test is Base, Foo { // Base should resolve to the contract, not the var
 
     let mut expected = Map::default();
     expected.insert("Base".to_string(), vec!["Base".to_string()]);
+    expected.insert("Foo".to_string(), vec!["Foo".to_string()]);
     expected.insert(
         "Test".to_string(),
         vec!["Test".to_string(), "Base".to_string()],
