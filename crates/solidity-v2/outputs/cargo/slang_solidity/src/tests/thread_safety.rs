@@ -53,8 +53,8 @@ fn parallel_access_via_arc_consistent_with_serial_baseline() {
                     "worker {worker_id} ABI count diverged"
                 );
 
-                // Walk the AST root for every file and exercise some accessors
-                // so the AST node `Arc<…Struct>` handles are cloned across threads.
+                // Walk the AST root for every file and exercise some accessors,
+                // so every thread reads the same nodes at once.
                 for file_id in &expected_file_ids {
                     let root = unit
                         .file(file_id)
@@ -94,7 +94,9 @@ fn mixed_sources() -> Vec<(FileId, String)> {
                 1 => file_with_empty_contract(&format!("C{index}"), &["absent.sol"]),
                 // Fails to parse, while also declaring an import.
                 2 => {
-                    format!("pragma solidity ^0.8.0;\nimport \"absent.sol\";\ncontract C{index} {{")
+                    format!(
+                        "pragma solidity >=0.8.0;\nimport \"absent.sol\";\ncontract C{index} {{"
+                    )
                 }
                 _ => file_with_empty_contract(&format!("C{index}"), &[]),
             };

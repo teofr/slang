@@ -100,11 +100,9 @@ impl SemanticContext {
         let reference = self
             .binder
             .find_reference_by_identifier_node_id(name.id())?;
-        let definition_id = self
+        let Definition::Modifier(modifier) = self
             .binder
-            .follow_symbol_aliases(reference.resolution.clone())
-            .as_definition_id()?;
-        let Definition::Modifier(modifier) = self.binder.find_definition_by_id(definition_id)?
+            .find_resolved_definition(&reference.resolution)?
         else {
             return None;
         };
@@ -150,10 +148,7 @@ impl SemanticContext {
         ) {
             return None;
         }
-        let bases = self
-            .binder
-            .get_linearised_bases(contract_id)
-            .expect("p2 linearises every contract");
+        let bases = self.binder.get_linearised_bases(contract_id);
         let scope_id = self.binder.scope_id_for_node_id(member_id)?;
         let parent_scope_id = match self.binder.get_scope_by_id(scope_id) {
             Scope::Function(function_scope) => function_scope.parent_scope_id,

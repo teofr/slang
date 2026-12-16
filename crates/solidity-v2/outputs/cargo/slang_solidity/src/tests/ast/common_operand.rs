@@ -9,7 +9,7 @@ use crate::{ast, define_fixture};
 
 const SOURCE: &str = r#"
 // SPDX-License-Identifier: UNLICENSED
-pragma solidity ^0.8.29;
+pragma solidity >=0.8.29;
 
 type Wrapped is int128;
 using {add as +, eq as ==, lt as <} for Wrapped global;
@@ -81,20 +81,20 @@ contract CommonOperands {
 
 define_fixture!(CommonOperands, file: "main.sol", SOURCE);
 
-struct VisitedOperator {
+struct VisitedOperator<'a> {
     range: Range<usize>,
-    common_type: Option<ast::Type>,
+    common_type: Option<ast::Type<'a>>,
 }
 
 #[derive(Default)]
-struct CommonOperandCollector {
-    operators: Vec<VisitedOperator>,
+struct CommonOperandCollector<'a> {
+    operators: Vec<VisitedOperator<'a>>,
 }
 
 macro_rules! collect_common_operand_type {
     ($($hook:ident: $node:ident),* $(,)?) => {
         $(
-            fn $hook(&mut self, node: &ast::$node) -> bool {
+            fn $hook(&mut self, node: &ast::$node<'a>) -> bool {
                 self.operators.push(VisitedOperator {
                     range: node.get_text_range().clone(),
                     common_type: node.common_operand_type(),
@@ -105,7 +105,7 @@ macro_rules! collect_common_operand_type {
     };
 }
 
-impl ast::visitor::Visitor for CommonOperandCollector {
+impl<'a> ast::visitor::Visitor<'a> for CommonOperandCollector<'a> {
     collect_common_operand_type!(
         enter_additive_expression: AdditiveExpression,
         enter_and_expression: AndExpression,

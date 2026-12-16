@@ -6,7 +6,7 @@ use crate::{ast, define_fixture};
 
 const SOURCE: &str = r#"
 // SPDX-License-Identifier: UNLICENSED
-pragma solidity ^0.8.29;
+pragma solidity >=0.8.29;
 
 contract C {
     function f(uint256 x, uint256 y) public pure {
@@ -25,12 +25,12 @@ contract C {
 define_fixture!(SingletonTuples, file: "main.sol", SOURCE);
 
 #[derive(Default)]
-struct StatementExpressions {
-    expressions: Vec<ast::Expression>,
+struct StatementExpressions<'a> {
+    expressions: Vec<ast::Expression<'a>>,
 }
 
-impl ast::visitor::Visitor for StatementExpressions {
-    fn enter_expression_statement(&mut self, node: &ast::ExpressionStatement) -> bool {
+impl<'a> ast::visitor::Visitor<'a> for StatementExpressions<'a> {
+    fn enter_expression_statement(&mut self, node: &ast::ExpressionStatement<'a>) -> bool {
         self.expressions.push(node.expression());
         true
     }

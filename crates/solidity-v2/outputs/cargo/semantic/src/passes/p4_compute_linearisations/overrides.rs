@@ -36,10 +36,11 @@ impl<'a> HierarchyChecker<'a> {
         // definition first within a name.
         let base_members: SmallVec<[BaseMembers<'a>; 2]> = bases
             .iter()
-            .filter_map(|base_id| self.binder.get_linearised_bases(*base_id))
-            .map(|linearised_bases| {
+            .map(|base_id| {
                 let mut by_name = BaseMembers::default();
-                for member in linearised_bases
+                for member in self
+                    .binder
+                    .get_linearised_bases(*base_id)
                     .iter()
                     .flat_map(|type_id| Overridable::members_of(self.binder, *type_id))
                 {
@@ -52,6 +53,11 @@ impl<'a> HierarchyChecker<'a> {
             return;
         }
         for overriding in members {
+            // From 0.9.0 a modifier cannot be overridden at all:
+            if overriding.is_modifier() && self.binder.language_version() >= LanguageVersion::V0_9_0
+            {
+                continue;
+            }
             for overridden in self.overridden_by(&overriding, &base_members) {
                 self.check_override(&overriding, &overridden);
             }
@@ -104,7 +110,7 @@ impl<'a> HierarchyChecker<'a> {
         // From 0.8.8 the specifier is optional when overriding an interface
         // function.
         if !overriding.has_override_specifier()
-            && (self.language_version < LanguageVersion::V0_8_8
+            && (self.binder.language_version() < LanguageVersion::V0_8_8
                 || !overridden.is_interface_function())
         {
             self.report(
@@ -147,7 +153,8 @@ impl<'a> HierarchyChecker<'a> {
         // Before 0.8.5 this only applies when the overridden member is a function.
         if !overriding.is_implemented()
             && overridden.is_implemented()
-            && (overridden.is_function() || self.language_version >= LanguageVersion::V0_8_5)
+            && (overridden.is_function()
+                || self.binder.language_version() >= LanguageVersion::V0_8_5)
         {
             self.report(
                 overriding,
@@ -187,7 +194,7 @@ impl<'a> HierarchyChecker<'a> {
             // Two functions match even if a parameter or return value is
             // calldata in one and memory in the other. From 0.8.14 that is only
             // allowed when the overridden function is external.
-            if self.language_version >= LanguageVersion::V0_8_14
+            if self.binder.language_version() >= LanguageVersion::V0_8_14
                 && overriding.is_function()
                 && !return_types_differ
                 && overridden.visibility() != ir::FunctionVisibility::External

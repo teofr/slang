@@ -10,9 +10,12 @@ use crate::ast::{
 };
 use crate::compilation::CompilationUnit;
 use crate::define_fixture;
+use crate::utils::LanguageVersion;
 
 define_fixture!(
     Hierarchy,
+    // The last version in which a modifier can be overridden.
+    language_version: LanguageVersion::V0_8_39,
     file: "main.sol", r#"
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity ^0.8.29;
@@ -58,7 +61,7 @@ contract C is B, M {
 "#,
 );
 
-fn contract(unit: &CompilationUnit, name: &str) -> ContractDefinition {
+fn contract<'a>(unit: &'a CompilationUnit, name: &str) -> ContractDefinition<'a> {
     unit.find_contract_by_name(name)
         .next()
         .expect("the fixture declares the contract")
@@ -66,7 +69,12 @@ fn contract(unit: &CompilationUnit, name: &str) -> ContractDefinition {
 
 /// The function `name` with `arity` parameters that `owner`, a contract, interface or library,
 /// itself declares.
-fn function(unit: &CompilationUnit, owner: &str, name: &str, arity: usize) -> FunctionDefinition {
+fn function<'a>(
+    unit: &'a CompilationUnit,
+    owner: &str,
+    name: &str,
+    arity: usize,
+) -> FunctionDefinition<'a> {
     unit.all_definitions()
         .find_map(|definition| match definition {
             Definition::Contract(contract) if contract.name().name() == owner => {
@@ -90,7 +98,7 @@ fn function(unit: &CompilationUnit, owner: &str, name: &str, arity: usize) -> Fu
 }
 
 /// The one modifier the contract `owner` declares.
-fn modifier(unit: &CompilationUnit, owner: &str) -> ModifierDefinition {
+fn modifier<'a>(unit: &'a CompilationUnit, owner: &str) -> ModifierDefinition<'a> {
     contract(unit, owner)
         .modifiers()
         .into_iter()
@@ -99,7 +107,7 @@ fn modifier(unit: &CompilationUnit, owner: &str) -> ModifierDefinition {
 }
 
 /// The one modifier-list entry on `owner`'s function `name`.
-fn invocation(unit: &CompilationUnit, owner: &str, name: &str) -> ModifierInvocation {
+fn invocation<'a>(unit: &'a CompilationUnit, owner: &str, name: &str) -> ModifierInvocation<'a> {
     function(unit, owner, name, 0)
         .attributes()
         .modifier_invocations()
@@ -110,12 +118,12 @@ fn invocation(unit: &CompilationUnit, owner: &str, name: &str) -> ModifierInvoca
 
 /// Captures the enclosing contract of every `super` keyword under a node.
 #[derive(Default)]
-struct SuperEnclosingContracts {
-    enclosing_contracts: Vec<Option<ContractDefinition>>,
+struct SuperEnclosingContracts<'a> {
+    enclosing_contracts: Vec<Option<ContractDefinition<'a>>>,
 }
 
-impl Visitor for SuperEnclosingContracts {
-    fn enter_expression(&mut self, node: &Expression) -> bool {
+impl<'a> Visitor<'a> for SuperEnclosingContracts<'a> {
+    fn enter_expression(&mut self, node: &Expression<'a>) -> bool {
         if let Expression::SuperKeyword(keyword) = node {
             self.enclosing_contracts.push(keyword.enclosing_contract());
         }
@@ -384,7 +392,7 @@ define_fixture!(
     Getter,
     file: "main.sol", r#"
 // SPDX-License-Identifier: UNLICENSED
-pragma solidity ^0.8.29;
+pragma solidity >=0.8.29;
 
 interface I {
     function value() external view returns (uint256);
@@ -416,7 +424,7 @@ define_fixture!(
     InterfaceEntrypoints,
     file: "main.sol", r#"
 // SPDX-License-Identifier: UNLICENSED
-pragma solidity ^0.8.29;
+pragma solidity >=0.8.29;
 
 interface I {
     fallback() external;

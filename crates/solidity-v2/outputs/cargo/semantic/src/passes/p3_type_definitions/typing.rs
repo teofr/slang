@@ -62,28 +62,10 @@ impl Pass<'_> {
                         location: data_location,
                     }))
                 }),
-                Definition::TypeParameter(_) => {
-                    unreachable!("type parameter names don't have a type")
-                }
                 Definition::UserDefinedValueType(_) => Some(self.types.register_type(
                     Type::UserDefinedValue(UserDefinedValueType { definition_id }),
                 )),
-
-                Definition::Constant(_)
-                | Definition::EnumMember(_)
-                | Definition::Error(_)
-                | Definition::Event(_)
-                | Definition::Function(_)
-                | Definition::Import(_)
-                | Definition::ImportedSymbol(_)
-                | Definition::Modifier(_)
-                | Definition::Parameter(_)
-                | Definition::StateVariable(_)
-                | Definition::StructMember(_)
-                | Definition::Variable(_)
-                | Definition::YulFunction(_)
-                | Definition::YulParameter(_)
-                | Definition::YulVariable(_) => None,
+                _ => unreachable!("a type name only resolves to a type"),
             }
         } else {
             None
@@ -163,21 +145,19 @@ impl Pass<'_> {
         })))
     }
 
-    /// Computes the type an externally visible function is dispatched through,
-    /// or `None` if it is never dispatched by selector. Only a `Regular`
-    /// function is: a constructor, fallback or receive carries no name to
-    /// select on.
-    pub(super) fn compute_externalized_type(
+    /// Registers the type an externally visible function is dispatched through,
+    /// if it is dispatched by selector at all. Only a `Regular` function is: a
+    /// constructor, fallback or receive carries no name to select on.
+    pub(super) fn externalize_selectable_function(
         &mut self,
         function_definition: &ir::FunctionDefinition,
         type_id: TypeId,
-    ) -> Option<TypeId> {
-        if !function_definition.is_externally_visible()
-            || !matches!(function_definition.kind, ir::FunctionKind::Regular)
+    ) {
+        if function_definition.is_externally_visible()
+            && matches!(function_definition.kind, ir::FunctionKind::Regular)
         {
-            return None;
+            self.types.externalize_function_type(type_id);
         }
-        Some(self.types.externalize_function_type(type_id))
     }
 
     /// Registers the `Storage` form of every struct member type reachable in
@@ -238,7 +218,12 @@ impl Pass<'_> {
         }
     }
 
-    pub(super) fn register_super_types(&mut self, type_id: TypeId, bases: &[NodeId]) {
+    pub(super) fn register_super_types(&mut self, type_id: TypeId, definition_id: NodeId) {
+        let bases = self.binder.get_linearised_bases(definition_id);
+        if bases.is_empty() {
+            return;
+        }
+
         // register super types in the type registry
         let super_types: Vec<_> = bases
             .iter()
@@ -258,6 +243,7 @@ impl Pass<'_> {
                 Some(self.types.register_type(base_type))
             })
             .collect();
+
         self.types.register_super_types(type_id, &super_types);
     }
 }

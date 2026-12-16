@@ -96,31 +96,23 @@ impl SemanticContext {
     ) -> Self {
         // When the IR node-kind histogram is available, pre-size the dominant
         // binder maps from it to avoid grow/rehash churn while populating them.
-        let mut binder = match node_kinds {
-            Some(node_kinds) => Binder::with_capacity(BinderCapacities::from(node_kinds)),
-            None => Binder::default(),
-        };
+        let capacities = node_kinds.map(BinderCapacities::from).unwrap_or_default();
+        let mut binder = Binder::with_capacity(language_version, capacities);
         let mut types = TypeRegistry::new(language_version);
         let file_node_mapper = FileNodeMapper::build_from(files);
 
-        p1_collect_definitions::run(files, &mut binder, language_version, diagnostics);
+        p1_collect_definitions::run(files, &mut binder, diagnostics);
         p2_linearise_contracts::run(files, &mut binder, diagnostics);
         p3_type_definitions::run(
             files,
             &mut binder,
-            language_version,
             &mut types,
             &file_node_mapper,
             diagnostics,
         );
 
-        let mut contract_data = p4_compute_linearisations::run(
-            &binder,
-            &types,
-            language_version,
-            &file_node_mapper,
-            diagnostics,
-        );
+        let mut contract_data =
+            p4_compute_linearisations::run(&binder, &types, &file_node_mapper, diagnostics);
         p5_resolve_references::run(
             files,
             &mut binder,
@@ -130,7 +122,6 @@ impl SemanticContext {
         );
         p6_resolve_yul::run(
             &mut binder,
-            language_version,
             evm_target,
             &types,
             &file_node_mapper,
@@ -140,7 +131,6 @@ impl SemanticContext {
         p8_code_analysis::run(
             &binder,
             &contract_data,
-            language_version,
             evm_target,
             &file_node_mapper,
             &types,
@@ -186,10 +176,7 @@ impl SemanticContext {
     pub fn find_contract_by_name<'a, 'b>(
         &'a self,
         name: &'b str,
-    ) -> impl Iterator<Item = ir::ContractDefinition> + use<'a>
-    where
-        'b: 'a,
-    {
+    ) -> impl Iterator<Item = &'a ir::ContractDefinition> + use<'a, 'b> {
         self.contract_data.find_contract_by_name(name)
     }
 }
@@ -294,13 +281,18 @@ impl SemanticContext {
         self.contract_data.linearised_events(contract_id)
     }
 
-    pub fn resolve_reference_identifier_to_definition_id(&self, node_id: NodeId) -> Option<NodeId> {
+    /// The declaration the reference identifier `node_id` resolves to,
+    /// following symbol aliases. `None` when it is not a reference, or names
+    /// no declaration or several.
+    pub fn resolve_reference_identifier_to_definition(
+        &self,
+        node_id: NodeId,
+    ) -> Option<&Definition> {
         let reference = self
             .binder()
             .find_reference_by_identifier_node_id(node_id)?;
         self.binder()
-            .follow_symbol_aliases(reference.resolution.clone())
-            .as_definition_id()
+            .find_resolved_definition(&reference.resolution)
     }
 
     pub fn resolve_reference_identifier_to_immediate_definition_id(
