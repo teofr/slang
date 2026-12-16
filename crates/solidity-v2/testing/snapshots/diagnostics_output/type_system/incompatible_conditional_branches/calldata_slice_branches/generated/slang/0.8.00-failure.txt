@@ -1,0 +1,27 @@
+# This file is generated automatically by infrastructure scripts. Please don't edit by hand.
+
+Diagnostics: 3
+
+[type-system/expression-not-sliceable] Error: Only dynamically-sized calldata arrays with fixed-size elements can be sliced.
+    ╭─[input.sol:11:12]
+    │
+ 11 │     true ? s[0:1] : s[1:2];
+    │            ┬  
+    │            ╰── Error occurred here.
+────╯
+
+[type-system/expression-not-sliceable] Error: Only dynamically-sized calldata arrays with fixed-size elements can be sliced.
+    ╭─[input.sol:11:21]
+    │
+ 11 │     true ? s[0:1] : s[1:2];
+    │                     ┬  
+    │                     ╰── Error occurred here.
+────╯
+
+[type-system/expression-not-sliceable] Error: Only dynamically-sized calldata arrays with fixed-size elements can be sliced.
+    ╭─[input.sol:12:27]
+    │
+ 12 │     string[] calldata x = s[0:1];
+    │                           ┬  
+    │                           ╰── Error occurred here.
+────╯
