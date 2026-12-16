@@ -21,6 +21,24 @@ mod compilation {
         }
 
         #[test]
+        fn named_import_as_library() -> Result<()> {
+            run(
+                "compilation/missing_imported_file",
+                "named_import_as_library",
+            )
+        }
+
+        #[test]
+        fn namespace_as_base() -> Result<()> {
+            run("compilation/missing_imported_file", "namespace_as_base")
+        }
+
+        #[test]
+        fn namespace_as_library() -> Result<()> {
+            run("compilation/missing_imported_file", "namespace_as_library")
+        }
+
+        #[test]
         fn qualified_through_alias() -> Result<()> {
             run(
                 "compilation/missing_imported_file",
@@ -51,6 +69,22 @@ mod resolution {
             run(
                 "resolution/ambiguous_reference",
                 "bare_call_ambiguous_with_calldata_argument",
+            )
+        }
+
+        #[test]
+        fn bare_call_memory_argument_with_calldata_override() -> Result<()> {
+            run(
+                "resolution/ambiguous_reference",
+                "bare_call_memory_argument_with_calldata_override",
+            )
+        }
+
+        #[test]
+        fn bare_call_through_location_changing_override() -> Result<()> {
+            run(
+                "resolution/ambiguous_reference",
+                "bare_call_through_location_changing_override",
             )
         }
 
@@ -216,6 +250,22 @@ mod resolution {
         }
 
         #[test]
+        fn overloaded_function_in_using_directive() -> Result<()> {
+            run(
+                "resolution/ambiguous_reference",
+                "overloaded_function_in_using_directive",
+            )
+        }
+
+        #[test]
+        fn overloaded_function_selector() -> Result<()> {
+            run(
+                "resolution/ambiguous_reference",
+                "overloaded_function_selector",
+            )
+        }
+
+        #[test]
         fn overridden_modifier_as_type_name() -> Result<()> {
             run(
                 "resolution/ambiguous_reference",
@@ -256,6 +306,14 @@ mod resolution {
         }
 
         #[test]
+        fn public_getter_and_attached_function() -> Result<()> {
+            run(
+                "resolution/ambiguous_reference",
+                "public_getter_and_attached_function",
+            )
+        }
+
+        #[test]
         fn public_variable_shadows_base_function() -> Result<()> {
             run(
                 "resolution/ambiguous_reference",
@@ -291,6 +349,30 @@ mod resolution {
 
     mod built_in_redeclaration {
         use super::*;
+
+        #[test]
+        fn call_to_available_built_in_shadowed_by_solidity_variable() -> Result<()> {
+            run(
+                "resolution/built_in_redeclaration",
+                "call_to_available_built_in_shadowed_by_solidity_variable",
+            )
+        }
+
+        #[test]
+        fn call_to_yul_function_named_after_unavailable_built_in() -> Result<()> {
+            run(
+                "resolution/built_in_redeclaration",
+                "call_to_yul_function_named_after_unavailable_built_in",
+            )
+        }
+
+        #[test]
+        fn call_to_yul_variable_named_after_unavailable_built_in() -> Result<()> {
+            run(
+                "resolution/built_in_redeclaration",
+                "call_to_yul_variable_named_after_unavailable_built_in",
+            )
+        }
 
         #[test]
         fn not_reserved_before_own_version() -> Result<()> {
@@ -401,6 +483,35 @@ mod resolution {
         #[test]
         fn yul_variable() -> Result<()> {
             run("resolution/built_in_redeclaration", "yul_variable")
+        }
+    }
+
+    mod contract_not_base {
+        use super::*;
+
+        #[test]
+        fn contract_base() -> Result<()> {
+            run("resolution/contract_not_base", "contract_base")
+        }
+
+        #[test]
+        fn interface_base() -> Result<()> {
+            run("resolution/contract_not_base", "interface_base")
+        }
+
+        #[test]
+        fn own_contract() -> Result<()> {
+            run("resolution/contract_not_base", "own_contract")
+        }
+
+        #[test]
+        fn unrelated_contract() -> Result<()> {
+            run("resolution/contract_not_base", "unrelated_contract")
+        }
+
+        #[test]
+        fn unrelated_interface() -> Result<()> {
+            run("resolution/contract_not_base", "unrelated_interface")
         }
     }
 
@@ -522,148 +633,6 @@ mod resolution {
         }
     }
 
-    mod expected_function_in_using_directive {
-        use super::*;
-
-        #[test]
-        fn ambiguous_with_non_function() -> Result<()> {
-            run(
-                "resolution/expected_function_in_using_directive",
-                "ambiguous_with_non_function",
-            )
-        }
-
-        #[test]
-        fn asterisk_not_a_library() -> Result<()> {
-            run(
-                "resolution/expected_function_in_using_directive",
-                "asterisk_not_a_library",
-            )
-        }
-
-        #[test]
-        fn builtin_keccak256() -> Result<()> {
-            run(
-                "resolution/expected_function_in_using_directive",
-                "builtin_keccak256",
-            )
-        }
-
-        #[test]
-        fn builtin_name_in_member_path() -> Result<()> {
-            run(
-                "resolution/expected_function_in_using_directive",
-                "builtin_name_in_member_path",
-            )
-        }
-
-        #[test]
-        fn contract_member_function() -> Result<()> {
-            run(
-                "resolution/expected_function_in_using_directive",
-                "contract_member_function",
-            )
-        }
-
-        #[test]
-        fn error() -> Result<()> {
-            run("resolution/expected_function_in_using_directive", "error")
-        }
-
-        #[test]
-        fn event() -> Result<()> {
-            run("resolution/expected_function_in_using_directive", "event")
-        }
-
-        #[test]
-        fn free_and_library_function() -> Result<()> {
-            run(
-                "resolution/expected_function_in_using_directive",
-                "free_and_library_function",
-            )
-        }
-
-        #[test]
-        fn function_without_braces() -> Result<()> {
-            run(
-                "resolution/expected_function_in_using_directive",
-                "function_without_braces",
-            )
-        }
-
-        #[test]
-        fn imported_alias() -> Result<()> {
-            run(
-                "resolution/expected_function_in_using_directive",
-                "imported_alias",
-            )
-        }
-
-        #[test]
-        fn library_form() -> Result<()> {
-            run(
-                "resolution/expected_function_in_using_directive",
-                "library_form",
-            )
-        }
-
-        #[test]
-        fn library_forward_reference() -> Result<()> {
-            run(
-                "resolution/expected_function_in_using_directive",
-                "library_forward_reference",
-            )
-        }
-
-        #[test]
-        fn library_not_found() -> Result<()> {
-            run(
-                "resolution/expected_function_in_using_directive",
-                "library_not_found",
-            )
-        }
-
-        #[test]
-        fn not_a_library() -> Result<()> {
-            run(
-                "resolution/expected_function_in_using_directive",
-                "not_a_library",
-            )
-        }
-
-        #[test]
-        fn not_found() -> Result<()> {
-            run(
-                "resolution/expected_function_in_using_directive",
-                "not_found",
-            )
-        }
-
-        #[test]
-        fn operator_non_function() -> Result<()> {
-            run(
-                "resolution/expected_function_in_using_directive",
-                "operator_non_function",
-            )
-        }
-
-        #[test]
-        fn overloaded_functions() -> Result<()> {
-            run(
-                "resolution/expected_function_in_using_directive",
-                "overloaded_functions",
-            )
-        }
-
-        #[test]
-        fn state_variable() -> Result<()> {
-            run(
-                "resolution/expected_function_in_using_directive",
-                "state_variable",
-            )
-        }
-    }
-
     mod external_declaration_shadowing {
         use super::*;
 
@@ -780,8 +749,59 @@ mod resolution {
         }
     }
 
+    mod identifier_not_error {
+        use super::*;
+
+        #[test]
+        fn event() -> Result<()> {
+            run("resolution/identifier_not_error", "event")
+        }
+
+        #[test]
+        fn function() -> Result<()> {
+            run("resolution/identifier_not_error", "function")
+        }
+
+        #[test]
+        fn state_variable() -> Result<()> {
+            run("resolution/identifier_not_error", "state_variable")
+        }
+    }
+
+    mod identifier_not_event {
+        use super::*;
+
+        #[test]
+        fn error() -> Result<()> {
+            run("resolution/identifier_not_event", "error")
+        }
+
+        #[test]
+        fn function() -> Result<()> {
+            run("resolution/identifier_not_event", "function")
+        }
+
+        #[test]
+        fn overloaded_function() -> Result<()> {
+            run("resolution/identifier_not_event", "overloaded_function")
+        }
+
+        #[test]
+        fn state_variable() -> Result<()> {
+            run("resolution/identifier_not_event", "state_variable")
+        }
+    }
+
     mod identifier_not_found {
         use super::*;
+
+        #[test]
+        fn built_in_in_using_directive() -> Result<()> {
+            run(
+                "resolution/identifier_not_found",
+                "built_in_in_using_directive",
+            )
+        }
 
         #[test]
         fn enum_member_without_enum() -> Result<()> {
@@ -820,6 +840,14 @@ mod resolution {
             run(
                 "resolution/identifier_not_found",
                 "library_function_without_library",
+            )
+        }
+
+        #[test]
+        fn member_of_this_in_free_function() -> Result<()> {
+            run(
+                "resolution/identifier_not_found",
+                "member_of_this_in_free_function",
             )
         }
 
@@ -1180,6 +1208,30 @@ mod resolution {
         }
 
         #[test]
+        fn undeclared_using_function() -> Result<()> {
+            run(
+                "resolution/identifier_not_found",
+                "undeclared_using_function",
+            )
+        }
+
+        #[test]
+        fn undeclared_using_function_qualifier() -> Result<()> {
+            run(
+                "resolution/identifier_not_found",
+                "undeclared_using_function_qualifier",
+            )
+        }
+
+        #[test]
+        fn undeclared_using_library() -> Result<()> {
+            run(
+                "resolution/identifier_not_found",
+                "undeclared_using_library",
+            )
+        }
+
+        #[test]
         fn undeclared_using_target_type() -> Result<()> {
             run(
                 "resolution/identifier_not_found",
@@ -1213,6 +1265,49 @@ mod resolution {
         #[test]
         fn use_out_of_block_scope() -> Result<()> {
             run("resolution/identifier_not_found", "use_out_of_block_scope")
+        }
+    }
+
+    mod identifier_not_modifier {
+        use super::*;
+
+        #[test]
+        fn base_contract() -> Result<()> {
+            run("resolution/identifier_not_modifier", "base_contract")
+        }
+
+        #[test]
+        fn event() -> Result<()> {
+            run("resolution/identifier_not_modifier", "event")
+        }
+
+        #[test]
+        fn function() -> Result<()> {
+            run("resolution/identifier_not_modifier", "function")
+        }
+
+        #[test]
+        fn library() -> Result<()> {
+            run("resolution/identifier_not_modifier", "library")
+        }
+
+        #[test]
+        fn state_variable() -> Result<()> {
+            run("resolution/identifier_not_modifier", "state_variable")
+        }
+    }
+
+    mod identifier_not_modifier_or_base {
+        use super::*;
+
+        #[test]
+        fn function() -> Result<()> {
+            run("resolution/identifier_not_modifier_or_base", "function")
+        }
+
+        #[test]
+        fn library() -> Result<()> {
+            run("resolution/identifier_not_modifier_or_base", "library")
         }
     }
 
@@ -1273,6 +1368,96 @@ mod resolution {
                 "resolution/identifier_not_namespace",
                 "struct_qualifier_in_type_name",
             )
+        }
+    }
+
+    mod identifier_not_type_name {
+        use super::*;
+
+        #[test]
+        fn error() -> Result<()> {
+            run("resolution/identifier_not_type_name", "error")
+        }
+
+        #[test]
+        fn error_parameter_named_like_type() -> Result<()> {
+            run(
+                "resolution/identifier_not_type_name",
+                "error_parameter_named_like_type",
+            )
+        }
+
+        #[test]
+        fn event() -> Result<()> {
+            run("resolution/identifier_not_type_name", "event")
+        }
+
+        #[test]
+        fn event_parameter_named_like_type() -> Result<()> {
+            run(
+                "resolution/identifier_not_type_name",
+                "event_parameter_named_like_type",
+            )
+        }
+
+        #[test]
+        fn function() -> Result<()> {
+            run("resolution/identifier_not_type_name", "function")
+        }
+
+        #[test]
+        fn library_in_type_expression() -> Result<()> {
+            run(
+                "resolution/identifier_not_type_name",
+                "library_in_type_expression",
+            )
+        }
+
+        #[test]
+        fn library_state_variable() -> Result<()> {
+            run(
+                "resolution/identifier_not_type_name",
+                "library_state_variable",
+            )
+        }
+
+        #[test]
+        fn local_variable_shadows_struct() -> Result<()> {
+            run(
+                "resolution/identifier_not_type_name",
+                "local_variable_shadows_struct",
+            )
+        }
+
+        #[test]
+        fn modifier() -> Result<()> {
+            run("resolution/identifier_not_type_name", "modifier")
+        }
+
+        #[test]
+        fn new_library() -> Result<()> {
+            run("resolution/identifier_not_type_name", "new_library")
+        }
+
+        #[test]
+        fn parameter_shadows_struct() -> Result<()> {
+            run(
+                "resolution/identifier_not_type_name",
+                "parameter_shadows_struct",
+            )
+        }
+
+        #[test]
+        fn qualified_state_variable() -> Result<()> {
+            run(
+                "resolution/identifier_not_type_name",
+                "qualified_state_variable",
+            )
+        }
+
+        #[test]
+        fn state_variable() -> Result<()> {
+            run("resolution/identifier_not_type_name", "state_variable")
         }
     }
 
@@ -1367,10 +1552,34 @@ mod resolution {
         }
 
         #[test]
+        fn event_and_function_in_emit() -> Result<()> {
+            run(
+                "resolution/identifier_redeclaration",
+                "event_and_function_in_emit",
+            )
+        }
+
+        #[test]
         fn free_function_vs_contract() -> Result<()> {
             run(
                 "resolution/identifier_redeclaration",
                 "free_function_vs_contract",
+            )
+        }
+
+        #[test]
+        fn function_and_constant_in_using_directive() -> Result<()> {
+            run(
+                "resolution/identifier_redeclaration",
+                "function_and_constant_in_using_directive",
+            )
+        }
+
+        #[test]
+        fn function_and_event_as_qualifier() -> Result<()> {
+            run(
+                "resolution/identifier_redeclaration",
+                "function_and_event_as_qualifier",
             )
         }
 
@@ -1622,6 +1831,14 @@ mod resolution {
             run(
                 "resolution/identifier_redeclaration",
                 "path_import_alias_vs_default_import",
+            )
+        }
+
+        #[test]
+        fn public_state_variable_and_inherited_overload() -> Result<()> {
+            run(
+                "resolution/identifier_redeclaration",
+                "public_state_variable_and_inherited_overload",
             )
         }
 
@@ -1941,6 +2158,22 @@ mod resolution {
         use super::*;
 
         #[test]
+        fn address_codehash_pre_constantinople() -> Result<()> {
+            run(
+                "resolution/incompatible_built_in_target",
+                "address_codehash_pre_constantinople",
+            )
+        }
+
+        #[test]
+        fn address_staticcall_pre_byzantium() -> Result<()> {
+            run(
+                "resolution/incompatible_built_in_target",
+                "address_staticcall_pre_byzantium",
+            )
+        }
+
+        #[test]
         fn blobhash() -> Result<()> {
             run("resolution/incompatible_built_in_target", "blobhash")
         }
@@ -1950,6 +2183,14 @@ mod resolution {
             run(
                 "resolution/incompatible_built_in_target",
                 "blobhash_pre_cancun",
+            )
+        }
+
+        #[test]
+        fn block_chainid_pre_istanbul() -> Result<()> {
+            run(
+                "resolution/incompatible_built_in_target",
+                "block_chainid_pre_istanbul",
             )
         }
 
@@ -2003,6 +2244,30 @@ mod resolution {
             run(
                 "resolution/incompatible_built_in_target",
                 "yul_difficulty_pre_paris",
+            )
+        }
+
+        #[test]
+        fn yul_returndatasize_pre_byzantium() -> Result<()> {
+            run(
+                "resolution/incompatible_built_in_target",
+                "yul_returndatasize_pre_byzantium",
+            )
+        }
+
+        #[test]
+        fn yul_returndatasize_shadowed_by_overloads_pre_byzantium() -> Result<()> {
+            run(
+                "resolution/incompatible_built_in_target",
+                "yul_returndatasize_shadowed_by_overloads_pre_byzantium",
+            )
+        }
+
+        #[test]
+        fn yul_returndatasize_shadowed_pre_byzantium() -> Result<()> {
+            run(
+                "resolution/incompatible_built_in_target",
+                "yul_returndatasize_shadowed_pre_byzantium",
             )
         }
 
@@ -2063,6 +2328,14 @@ mod resolution {
             run(
                 "resolution/member_not_found",
                 "attached_array_with_narrower_elements",
+            )
+        }
+
+        #[test]
+        fn attached_function_via_contract_name() -> Result<()> {
+            run(
+                "resolution/member_not_found",
+                "attached_function_via_contract_name",
             )
         }
 
@@ -2156,6 +2429,14 @@ mod resolution {
         }
 
         #[test]
+        fn external_function_via_this_in_library() -> Result<()> {
+            run(
+                "resolution/member_not_found",
+                "external_function_via_this_in_library",
+            )
+        }
+
+        #[test]
         fn inherited_function_via_contract_name() -> Result<()> {
             run(
                 "resolution/member_not_found",
@@ -2168,6 +2449,14 @@ mod resolution {
             run(
                 "resolution/member_not_found",
                 "inherited_function_via_interface_name",
+            )
+        }
+
+        #[test]
+        fn inherited_internal_function_via_this() -> Result<()> {
+            run(
+                "resolution/member_not_found",
+                "inherited_internal_function_via_this",
             )
         }
 
@@ -2192,6 +2481,19 @@ mod resolution {
             run(
                 "resolution/member_not_found",
                 "internal_function_on_contract_instance",
+            )
+        }
+
+        #[test]
+        fn internal_function_via_this() -> Result<()> {
+            run("resolution/member_not_found", "internal_function_via_this")
+        }
+
+        #[test]
+        fn internal_state_variable_via_this() -> Result<()> {
+            run(
+                "resolution/member_not_found",
+                "internal_state_variable_via_this",
             )
         }
 
@@ -2348,10 +2650,39 @@ mod resolution {
         }
 
         #[test]
+        fn private_function_via_this() -> Result<()> {
+            run("resolution/member_not_found", "private_function_via_this")
+        }
+
+        #[test]
+        fn private_function_via_this_in_library() -> Result<()> {
+            run(
+                "resolution/member_not_found",
+                "private_function_via_this_in_library",
+            )
+        }
+
+        #[test]
         fn private_state_variable_via_base_contract_name() -> Result<()> {
             run(
                 "resolution/member_not_found",
                 "private_state_variable_via_base_contract_name",
+            )
+        }
+
+        #[test]
+        fn public_function_via_this_in_library() -> Result<()> {
+            run(
+                "resolution/member_not_found",
+                "public_function_via_this_in_library",
+            )
+        }
+
+        #[test]
+        fn public_getter_and_attached_function_no_match() -> Result<()> {
+            run(
+                "resolution/member_not_found",
+                "public_getter_and_attached_function_no_match",
             )
         }
 
@@ -2488,6 +2819,14 @@ mod resolution {
         }
 
         #[test]
+        fn state_variable_without_getter() -> Result<()> {
+            run(
+                "resolution/member_not_found",
+                "state_variable_without_getter",
+            )
+        }
+
+        #[test]
         fn string_length() -> Result<()> {
             run("resolution/member_not_found", "string_length")
         }
@@ -2500,6 +2839,19 @@ mod resolution {
         #[test]
         fn super_public_overload() -> Result<()> {
             run("resolution/member_not_found", "super_public_overload")
+        }
+
+        #[test]
+        fn transfer_on_decoded_address() -> Result<()> {
+            run("resolution/member_not_found", "transfer_on_decoded_address")
+        }
+
+        #[test]
+        fn transfer_on_decoded_address_array_element() -> Result<()> {
+            run(
+                "resolution/member_not_found",
+                "transfer_on_decoded_address_array_element",
+            )
         }
 
         #[test]
@@ -2541,6 +2893,50 @@ mod resolution {
             run(
                 "resolution/member_not_found",
                 "value_on_non_payable_function",
+            )
+        }
+    }
+
+    mod modifier_not_in_contract_hierarchy {
+        use super::*;
+
+        #[test]
+        fn base_modifier_qualified() -> Result<()> {
+            run(
+                "resolution/modifier_not_in_contract_hierarchy",
+                "base_modifier_qualified",
+            )
+        }
+
+        #[test]
+        fn library_modifier() -> Result<()> {
+            run(
+                "resolution/modifier_not_in_contract_hierarchy",
+                "library_modifier",
+            )
+        }
+
+        #[test]
+        fn library_own_modifier() -> Result<()> {
+            run(
+                "resolution/modifier_not_in_contract_hierarchy",
+                "library_own_modifier",
+            )
+        }
+
+        #[test]
+        fn sibling_base() -> Result<()> {
+            run(
+                "resolution/modifier_not_in_contract_hierarchy",
+                "sibling_base",
+            )
+        }
+
+        #[test]
+        fn unrelated_contract() -> Result<()> {
+            run(
+                "resolution/modifier_not_in_contract_hierarchy",
+                "unrelated_contract",
             )
         }
     }
@@ -2641,6 +3037,118 @@ mod resolution {
         use super::*;
 
         #[test]
+        fn built_in_array_push_dynamic_into_fixed_array() -> Result<()> {
+            run(
+                "resolution/no_matching_callable_declaration",
+                "built_in_array_push_dynamic_into_fixed_array",
+            )
+        }
+
+        #[test]
+        fn built_in_array_push_longer_fixed_array() -> Result<()> {
+            run(
+                "resolution/no_matching_callable_declaration",
+                "built_in_array_push_longer_fixed_array",
+            )
+        }
+
+        #[test]
+        fn built_in_array_push_mapping_element() -> Result<()> {
+            run(
+                "resolution/no_matching_callable_declaration",
+                "built_in_array_push_mapping_element",
+            )
+        }
+
+        #[test]
+        fn built_in_array_push_narrower_array_elements() -> Result<()> {
+            run(
+                "resolution/no_matching_callable_declaration",
+                "built_in_array_push_narrower_array_elements",
+            )
+        }
+
+        #[test]
+        fn built_in_array_push_two_arguments() -> Result<()> {
+            run(
+                "resolution/no_matching_callable_declaration",
+                "built_in_array_push_two_arguments",
+            )
+        }
+
+        #[test]
+        fn built_in_array_push_value() -> Result<()> {
+            run(
+                "resolution/no_matching_callable_declaration",
+                "built_in_array_push_value",
+            )
+        }
+
+        #[test]
+        fn built_in_array_push_wider_array_elements() -> Result<()> {
+            run(
+                "resolution/no_matching_callable_declaration",
+                "built_in_array_push_wider_array_elements",
+            )
+        }
+
+        #[test]
+        fn built_in_bytes_push_value() -> Result<()> {
+            run(
+                "resolution/no_matching_callable_declaration",
+                "built_in_bytes_push_value",
+            )
+        }
+
+        #[test]
+        fn built_in_require_condition() -> Result<()> {
+            run(
+                "resolution/no_matching_callable_declaration",
+                "built_in_require_condition",
+            )
+        }
+
+        #[test]
+        fn built_in_require_error() -> Result<()> {
+            run(
+                "resolution/no_matching_callable_declaration",
+                "built_in_require_error",
+            )
+        }
+
+        #[test]
+        fn built_in_require_reason() -> Result<()> {
+            run(
+                "resolution/no_matching_callable_declaration",
+                "built_in_require_reason",
+            )
+        }
+
+        #[test]
+        fn built_in_require_without_arguments() -> Result<()> {
+            run(
+                "resolution/no_matching_callable_declaration",
+                "built_in_require_without_arguments",
+            )
+        }
+
+        #[test]
+        fn built_in_revert_reason() -> Result<()> {
+            run(
+                "resolution/no_matching_callable_declaration",
+                "built_in_revert_reason",
+            )
+        }
+
+        #[test]
+        fn built_in_revert_two_arguments() -> Result<()> {
+            run(
+                "resolution/no_matching_callable_declaration",
+                "built_in_revert_two_arguments",
+            )
+        }
+
+        #[test]
         fn library_function_argument() -> Result<()> {
             run(
                 "resolution/no_matching_callable_declaration",
@@ -2701,6 +3209,131 @@ mod resolution {
             run(
                 "resolution/no_matching_callable_declaration",
                 "string_literal_to_calldata_internal",
+            )
+        }
+    }
+
+    mod override_not_a_contract {
+        use super::*;
+
+        #[test]
+        fn function() -> Result<()> {
+            run("resolution/override_not_a_contract", "function")
+        }
+
+        #[test]
+        fn struct_definition() -> Result<()> {
+            run("resolution/override_not_a_contract", "struct_definition")
+        }
+    }
+
+    mod using_clause_function_not_free_or_library {
+        use super::*;
+
+        #[test]
+        fn contract_member_function() -> Result<()> {
+            run(
+                "resolution/using_clause_function_not_free_or_library",
+                "contract_member_function",
+            )
+        }
+
+        #[test]
+        fn contract_member_function_called() -> Result<()> {
+            run(
+                "resolution/using_clause_function_not_free_or_library",
+                "contract_member_function_called",
+            )
+        }
+
+        #[test]
+        fn free_and_library_function() -> Result<()> {
+            run(
+                "resolution/using_clause_function_not_free_or_library",
+                "free_and_library_function",
+            )
+        }
+    }
+
+    mod using_clause_not_function {
+        use super::*;
+
+        #[test]
+        fn contract_under_wildcard() -> Result<()> {
+            run(
+                "resolution/using_clause_not_function",
+                "contract_under_wildcard",
+            )
+        }
+
+        #[test]
+        fn error() -> Result<()> {
+            run("resolution/using_clause_not_function", "error")
+        }
+
+        #[test]
+        fn event() -> Result<()> {
+            run("resolution/using_clause_not_function", "event")
+        }
+
+        #[test]
+        fn event_as_operator() -> Result<()> {
+            run("resolution/using_clause_not_function", "event_as_operator")
+        }
+
+        #[test]
+        fn imported_alias() -> Result<()> {
+            run("resolution/using_clause_not_function", "imported_alias")
+        }
+
+        #[test]
+        fn state_variable() -> Result<()> {
+            run("resolution/using_clause_not_function", "state_variable")
+        }
+    }
+
+    mod using_clause_not_library {
+        use super::*;
+
+        #[test]
+        fn contract() -> Result<()> {
+            run("resolution/using_clause_not_library", "contract")
+        }
+
+        #[test]
+        fn contract_for_all_types() -> Result<()> {
+            run(
+                "resolution/using_clause_not_library",
+                "contract_for_all_types",
+            )
+        }
+
+        #[test]
+        fn contract_for_undeclared_type() -> Result<()> {
+            run(
+                "resolution/using_clause_not_library",
+                "contract_for_undeclared_type",
+            )
+        }
+
+        #[test]
+        fn function_without_braces() -> Result<()> {
+            run(
+                "resolution/using_clause_not_library",
+                "function_without_braces",
+            )
+        }
+
+        #[test]
+        fn library() -> Result<()> {
+            run("resolution/using_clause_not_library", "library")
+        }
+
+        #[test]
+        fn library_forward_reference() -> Result<()> {
+            run(
+                "resolution/using_clause_not_library",
+                "library_forward_reference",
             )
         }
     }
@@ -3954,6 +4587,14 @@ mod semantic {
                 "public_state_variable",
             )
         }
+
+        #[test]
+        fn public_state_variable_over_internal_function() -> Result<()> {
+            run(
+                "semantic/missing_override_specifier",
+                "public_state_variable_over_internal_function",
+            )
+        }
     }
 
     #[test]
@@ -4085,6 +4726,14 @@ mod semantic {
         #[test]
         fn modifier() -> Result<()> {
             run("semantic/overriding_non_virtual_member", "modifier")
+        }
+
+        #[test]
+        fn modifier_without_specifiers() -> Result<()> {
+            run(
+                "semantic/overriding_non_virtual_member",
+                "modifier_without_specifiers",
+            )
         }
 
         #[test]
@@ -5018,6 +5667,33 @@ mod structure {
         }
     }
 
+    mod return_value_in_modifier {
+        use super::*;
+
+        #[test]
+        fn accepted_bare_return() -> Result<()> {
+            run("structure/return_value_in_modifier", "accepted_bare_return")
+        }
+
+        #[test]
+        fn accepted_return_in_function() -> Result<()> {
+            run(
+                "structure/return_value_in_modifier",
+                "accepted_return_in_function",
+            )
+        }
+
+        #[test]
+        fn nested_in_try() -> Result<()> {
+            run("structure/return_value_in_modifier", "nested_in_try")
+        }
+
+        #[test]
+        fn value_in_modifier() -> Result<()> {
+            run("structure/return_value_in_modifier", "value_in_modifier")
+        }
+    }
+
     #[test]
     fn storage_layout_for_abstract_contract() -> Result<()> {
         run("structure", "storage_layout_for_abstract_contract")
@@ -5331,6 +6007,32 @@ mod syntax {
         #[test]
         fn error_definition() -> Result<()> {
             run("syntax/incompatible_syntax_version", "error_definition")
+        }
+
+        #[test]
+        fn modifier_override() -> Result<()> {
+            run("syntax/incompatible_syntax_version", "modifier_override")
+        }
+
+        #[test]
+        fn modifier_virtual() -> Result<()> {
+            run("syntax/incompatible_syntax_version", "modifier_virtual")
+        }
+
+        #[test]
+        fn modifier_virtual_without_body() -> Result<()> {
+            run(
+                "syntax/incompatible_syntax_version",
+                "modifier_virtual_without_body",
+            )
+        }
+
+        #[test]
+        fn modifier_without_body() -> Result<()> {
+            run(
+                "syntax/incompatible_syntax_version",
+                "modifier_without_body",
+            )
         }
 
         #[test]
@@ -5965,6 +6667,20 @@ mod syntax {
         #[test]
         fn state_variable() -> Result<()> {
             run("syntax/non_address_state_mutability", "state_variable")
+        }
+    }
+
+    mod octal_exponent {
+        use super::*;
+
+        #[test]
+        fn octal_literal() -> Result<()> {
+            run("syntax/octal_exponent", "octal_literal")
+        }
+
+        #[test]
+        fn out_of_bounds_index() -> Result<()> {
+            run("syntax/octal_exponent", "out_of_bounds_index")
         }
     }
 
@@ -6710,6 +7426,18 @@ mod type_system {
         }
     }
 
+    mod encoded_arguments_not_inline_tuple {
+        use super::*;
+
+        #[test]
+        fn tuple_returning_call() -> Result<()> {
+            run(
+                "type_system/encoded_arguments_not_inline_tuple",
+                "tuple_returning_call",
+            )
+        }
+    }
+
     mod explicit_conversion_not_allowed {
         use super::*;
 
@@ -6766,6 +7494,14 @@ mod type_system {
             run(
                 "type_system/explicit_conversion_not_allowed",
                 "contract_type_name_to_address",
+            )
+        }
+
+        #[test]
+        fn decoded_address_to_payable_contract() -> Result<()> {
+            run(
+                "type_system/explicit_conversion_not_allowed",
+                "decoded_address_to_payable_contract",
             )
         }
 
@@ -7743,6 +8479,31 @@ mod type_system {
         run("type_system", "fallback_function_signature")
     }
 
+    mod getter_without_return_values {
+        use super::*;
+
+        #[test]
+        fn mapping_value() -> Result<()> {
+            run("type_system/getter_without_return_values", "mapping_value")
+        }
+
+        #[test]
+        fn only_array_members() -> Result<()> {
+            run(
+                "type_system/getter_without_return_values",
+                "only_array_members",
+            )
+        }
+
+        #[test]
+        fn only_mapping_members() -> Result<()> {
+            run(
+                "type_system/getter_without_return_values",
+                "only_mapping_members",
+            )
+        }
+    }
+
     mod incompatible_conditional_branches {
         use super::*;
 
@@ -7767,6 +8528,22 @@ mod type_system {
             run(
                 "type_system/incompatible_conditional_branches",
                 "distinct_library_functions",
+            )
+        }
+
+        #[test]
+        fn fixed_size_reference_array_across_locations() -> Result<()> {
+            run(
+                "type_system/incompatible_conditional_branches",
+                "fixed_size_reference_array_across_locations",
+            )
+        }
+
+        #[test]
+        fn function_visibility_and_mutability() -> Result<()> {
+            run(
+                "type_system/incompatible_conditional_branches",
+                "function_visibility_and_mutability",
             )
         }
 
@@ -7831,10 +8608,109 @@ mod type_system {
         use super::*;
 
         #[test]
+        fn abi_decode_data() -> Result<()> {
+            run("type_system/invalid_argument_type", "abi_decode_data")
+        }
+
+        #[test]
         fn base_constructor_invocation() -> Result<()> {
             run(
                 "type_system/invalid_argument_type",
                 "base_constructor_invocation",
+            )
+        }
+
+        #[test]
+        fn built_in_abi_encode_with_selector() -> Result<()> {
+            run(
+                "type_system/invalid_argument_type",
+                "built_in_abi_encode_with_selector",
+            )
+        }
+
+        #[test]
+        fn built_in_abi_encode_with_signature() -> Result<()> {
+            run(
+                "type_system/invalid_argument_type",
+                "built_in_abi_encode_with_signature",
+            )
+        }
+
+        #[test]
+        fn built_in_address_transfer() -> Result<()> {
+            run(
+                "type_system/invalid_argument_type",
+                "built_in_address_transfer",
+            )
+        }
+
+        #[test]
+        fn built_in_assert() -> Result<()> {
+            run("type_system/invalid_argument_type", "built_in_assert")
+        }
+
+        #[test]
+        fn built_in_bytes_concat() -> Result<()> {
+            run("type_system/invalid_argument_type", "built_in_bytes_concat")
+        }
+
+        #[test]
+        fn built_in_bytes_concat_number_literal() -> Result<()> {
+            run(
+                "type_system/invalid_argument_type",
+                "built_in_bytes_concat_number_literal",
+            )
+        }
+
+        #[test]
+        fn built_in_erc7201() -> Result<()> {
+            run("type_system/invalid_argument_type", "built_in_erc7201")
+        }
+
+        #[test]
+        fn built_in_keccak256() -> Result<()> {
+            run("type_system/invalid_argument_type", "built_in_keccak256")
+        }
+
+        #[test]
+        fn built_in_selfdestruct() -> Result<()> {
+            run("type_system/invalid_argument_type", "built_in_selfdestruct")
+        }
+
+        #[test]
+        fn built_in_string_concat() -> Result<()> {
+            run(
+                "type_system/invalid_argument_type",
+                "built_in_string_concat",
+            )
+        }
+
+        #[test]
+        fn built_in_unwrap() -> Result<()> {
+            run("type_system/invalid_argument_type", "built_in_unwrap")
+        }
+
+        #[test]
+        fn decoded_address_array_to_payable_array_parameter() -> Result<()> {
+            run(
+                "type_system/invalid_argument_type",
+                "decoded_address_array_to_payable_array_parameter",
+            )
+        }
+
+        #[test]
+        fn decoded_address_to_payable_parameter() -> Result<()> {
+            run(
+                "type_system/invalid_argument_type",
+                "decoded_address_to_payable_parameter",
+            )
+        }
+
+        #[test]
+        fn decoded_address_to_payable_struct_member() -> Result<()> {
+            run(
+                "type_system/invalid_argument_type",
+                "decoded_address_to_payable_struct_member",
             )
         }
 
@@ -8082,6 +8958,219 @@ mod type_system {
         fn library() -> Result<()> {
             run("type_system/invalid_base", "library")
         }
+
+        #[test]
+        fn struct_with_arguments() -> Result<()> {
+            run("type_system/invalid_base", "struct_with_arguments")
+        }
+    }
+
+    mod invalid_decoded_types {
+        use super::*;
+
+        #[test]
+        fn nested_tuple() -> Result<()> {
+            run("type_system/invalid_decoded_types", "nested_tuple")
+        }
+
+        #[test]
+        fn parenthesized_tuple() -> Result<()> {
+            run("type_system/invalid_decoded_types", "parenthesized_tuple")
+        }
+
+        #[test]
+        fn parenthesized_type_name() -> Result<()> {
+            run(
+                "type_system/invalid_decoded_types",
+                "parenthesized_type_name",
+            )
+        }
+
+        #[test]
+        fn tuple_component_value() -> Result<()> {
+            run("type_system/invalid_decoded_types", "tuple_component_value")
+        }
+
+        #[test]
+        fn type_name_without_parentheses() -> Result<()> {
+            run(
+                "type_system/invalid_decoded_types",
+                "type_name_without_parentheses",
+            )
+        }
+
+        #[test]
+        fn value() -> Result<()> {
+            run("type_system/invalid_decoded_types", "value")
+        }
+    }
+
+    mod invalid_encoded_argument_type {
+        use super::*;
+
+        #[test]
+        fn component() -> Result<()> {
+            run("type_system/invalid_encoded_argument_type", "component")
+        }
+
+        #[test]
+        fn function_value_storage_to_calldata() -> Result<()> {
+            run(
+                "type_system/invalid_encoded_argument_type",
+                "function_value_storage_to_calldata",
+            )
+        }
+
+        #[test]
+        fn storage_to_calldata() -> Result<()> {
+            run(
+                "type_system/invalid_encoded_argument_type",
+                "storage_to_calldata",
+            )
+        }
+    }
+
+    mod invalid_encoded_function {
+        use super::*;
+
+        #[test]
+        fn function_through_interface_name() -> Result<()> {
+            run(
+                "type_system/invalid_encoded_function",
+                "function_through_interface_name",
+            )
+        }
+
+        #[test]
+        fn internal_function() -> Result<()> {
+            run("type_system/invalid_encoded_function", "internal_function")
+        }
+
+        #[test]
+        fn library_function() -> Result<()> {
+            run("type_system/invalid_encoded_function", "library_function")
+        }
+
+        #[test]
+        fn not_a_function() -> Result<()> {
+            run("type_system/invalid_encoded_function", "not_a_function")
+        }
+    }
+
+    mod invalid_getter_return_type {
+        use super::*;
+
+        #[test]
+        fn external_function_valid() -> Result<()> {
+            run(
+                "type_system/invalid_getter_return_type",
+                "external_function_valid",
+            )
+        }
+
+        #[test]
+        fn internal_function() -> Result<()> {
+            run(
+                "type_system/invalid_getter_return_type",
+                "internal_function",
+            )
+        }
+
+        #[test]
+        fn internal_function_mapping_value() -> Result<()> {
+            run(
+                "type_system/invalid_getter_return_type",
+                "internal_function_mapping_value",
+            )
+        }
+
+        #[test]
+        fn internal_function_struct_member() -> Result<()> {
+            run(
+                "type_system/invalid_getter_return_type",
+                "internal_function_struct_member",
+            )
+        }
+
+        #[test]
+        fn nested_struct_with_array_valid() -> Result<()> {
+            run(
+                "type_system/invalid_getter_return_type",
+                "nested_struct_with_array_valid",
+            )
+        }
+
+        #[test]
+        fn nested_struct_with_fixed_size_array_valid() -> Result<()> {
+            run(
+                "type_system/invalid_getter_return_type",
+                "nested_struct_with_fixed_size_array_valid",
+            )
+        }
+
+        #[test]
+        fn nested_struct_with_internal_function_array() -> Result<()> {
+            run(
+                "type_system/invalid_getter_return_type",
+                "nested_struct_with_internal_function_array",
+            )
+        }
+
+        #[test]
+        fn nested_struct_with_internal_function_fixed_size_array() -> Result<()> {
+            run(
+                "type_system/invalid_getter_return_type",
+                "nested_struct_with_internal_function_fixed_size_array",
+            )
+        }
+
+        #[test]
+        fn nested_struct_with_mapping() -> Result<()> {
+            run(
+                "type_system/invalid_getter_return_type",
+                "nested_struct_with_mapping",
+            )
+        }
+
+        #[test]
+        fn nested_struct_with_struct_array_with_mapping() -> Result<()> {
+            run(
+                "type_system/invalid_getter_return_type",
+                "nested_struct_with_struct_array_with_mapping",
+            )
+        }
+
+        #[test]
+        fn recursive_nested_struct() -> Result<()> {
+            run(
+                "type_system/invalid_getter_return_type",
+                "recursive_nested_struct",
+            )
+        }
+
+        #[test]
+        fn recursive_struct_valid() -> Result<()> {
+            run(
+                "type_system/invalid_getter_return_type",
+                "recursive_struct_valid",
+            )
+        }
+
+        #[test]
+        fn recursive_through_function_type_valid() -> Result<()> {
+            run(
+                "type_system/invalid_getter_return_type",
+                "recursive_through_function_type_valid",
+            )
+        }
+
+        #[test]
+        fn struct_array_with_mapping_omitted_valid() -> Result<()> {
+            run(
+                "type_system/invalid_getter_return_type",
+                "struct_array_with_mapping_omitted_valid",
+            )
+        }
     }
 
     mod invalid_utf_8_string_literal {
@@ -8125,6 +9214,22 @@ mod type_system {
             run(
                 "type_system/library_typed_public_state_variable",
                 "mapping_value",
+            )
+        }
+
+        #[test]
+        fn nested_struct_member() -> Result<()> {
+            run(
+                "type_system/library_typed_public_state_variable",
+                "nested_struct_member",
+            )
+        }
+
+        #[test]
+        fn struct_member() -> Result<()> {
+            run(
+                "type_system/library_typed_public_state_variable",
+                "struct_member",
             )
         }
     }
@@ -8276,6 +9381,63 @@ mod type_system {
         }
     }
 
+    mod named_arguments_to_built_in_function {
+        use super::*;
+
+        #[test]
+        fn abi_decode() -> Result<()> {
+            run(
+                "type_system/named_arguments_to_built_in_function",
+                "abi_decode",
+            )
+        }
+
+        #[test]
+        fn abi_encode() -> Result<()> {
+            run(
+                "type_system/named_arguments_to_built_in_function",
+                "abi_encode",
+            )
+        }
+
+        #[test]
+        fn abi_encode_call() -> Result<()> {
+            run(
+                "type_system/named_arguments_to_built_in_function",
+                "abi_encode_call",
+            )
+        }
+
+        #[test]
+        fn abi_encode_with_selector() -> Result<()> {
+            run(
+                "type_system/named_arguments_to_built_in_function",
+                "abi_encode_with_selector",
+            )
+        }
+
+        #[test]
+        fn addmod() -> Result<()> {
+            run("type_system/named_arguments_to_built_in_function", "addmod")
+        }
+
+        #[test]
+        fn blockhash() -> Result<()> {
+            run(
+                "type_system/named_arguments_to_built_in_function",
+                "blockhash",
+            )
+        }
+
+        #[test]
+        fn require() -> Result<()> {
+            run(
+                "type_system/named_arguments_to_built_in_function",
+                "require",
+            )
+        }
+    }
+
     mod partially_applied_function_used_as_value {
         use super::*;
 
@@ -8381,6 +9543,22 @@ mod type_system {
         #[test]
         fn address_literal() -> Result<()> {
             run("type_system/storage_layout_base_slot", "address_literal")
+        }
+
+        #[test]
+        fn address_literal_padded() -> Result<()> {
+            run(
+                "type_system/storage_layout_base_slot",
+                "address_literal_padded",
+            )
+        }
+
+        #[test]
+        fn address_literal_parenthesized() -> Result<()> {
+            run(
+                "type_system/storage_layout_base_slot",
+                "address_literal_parenthesized",
+            )
         }
 
         #[test]
@@ -8591,6 +9769,28 @@ mod type_system {
                 "type_system/struct_with_mapping_constructed",
                 "through_fixed_size_array",
             )
+        }
+    }
+
+    mod too_few_arguments {
+        use super::*;
+
+        #[test]
+        fn abi_encode_with_selector() -> Result<()> {
+            run("type_system/too_few_arguments", "abi_encode_with_selector")
+        }
+
+        #[test]
+        fn abi_encode_with_selector_empty_named_arguments() -> Result<()> {
+            run(
+                "type_system/too_few_arguments",
+                "abi_encode_with_selector_empty_named_arguments",
+            )
+        }
+
+        #[test]
+        fn abi_encode_with_signature() -> Result<()> {
+            run("type_system/too_few_arguments", "abi_encode_with_signature")
         }
     }
 
@@ -8805,6 +10005,16 @@ mod type_system {
         use super::*;
 
         #[test]
+        fn abi_decode() -> Result<()> {
+            run("type_system/wrong_argument_count", "abi_decode")
+        }
+
+        #[test]
+        fn abi_encode_call() -> Result<()> {
+            run("type_system/wrong_argument_count", "abi_encode_call")
+        }
+
+        #[test]
         fn bare_modifier_invocation() -> Result<()> {
             run(
                 "type_system/wrong_argument_count",
@@ -8839,6 +10049,36 @@ mod type_system {
         #[test]
         fn bound_function() -> Result<()> {
             run("type_system/wrong_argument_count", "bound_function")
+        }
+
+        #[test]
+        fn built_in_addmod() -> Result<()> {
+            run("type_system/wrong_argument_count", "built_in_addmod")
+        }
+
+        #[test]
+        fn built_in_address_call() -> Result<()> {
+            run("type_system/wrong_argument_count", "built_in_address_call")
+        }
+
+        #[test]
+        fn built_in_array_pop() -> Result<()> {
+            run("type_system/wrong_argument_count", "built_in_array_pop")
+        }
+
+        #[test]
+        fn built_in_gasleft() -> Result<()> {
+            run("type_system/wrong_argument_count", "built_in_gasleft")
+        }
+
+        #[test]
+        fn built_in_keccak256() -> Result<()> {
+            run("type_system/wrong_argument_count", "built_in_keccak256")
+        }
+
+        #[test]
+        fn built_in_wrap() -> Result<()> {
+            run("type_system/wrong_argument_count", "built_in_wrap")
         }
 
         #[test]
@@ -9010,6 +10250,53 @@ mod type_system {
             run(
                 "type_system/wrong_argument_count_in_conversion",
                 "without_arguments",
+            )
+        }
+    }
+
+    mod wrong_encoded_argument_count {
+        use super::*;
+
+        #[test]
+        fn too_few() -> Result<()> {
+            run("type_system/wrong_encoded_argument_count", "too_few")
+        }
+
+        #[test]
+        fn too_many() -> Result<()> {
+            run("type_system/wrong_encoded_argument_count", "too_many")
+        }
+    }
+
+    mod wrong_return_value_count {
+        use super::*;
+
+        #[test]
+        fn accepted_matching_count() -> Result<()> {
+            run(
+                "type_system/wrong_return_value_count",
+                "accepted_matching_count",
+            )
+        }
+
+        #[test]
+        fn bare_return() -> Result<()> {
+            run("type_system/wrong_return_value_count", "bare_return")
+        }
+
+        #[test]
+        fn single_value_count_differs() -> Result<()> {
+            run(
+                "type_system/wrong_return_value_count",
+                "single_value_count_differs",
+            )
+        }
+
+        #[test]
+        fn tuple_count_differs() -> Result<()> {
+            run(
+                "type_system/wrong_return_value_count",
+                "tuple_count_differs",
             )
         }
     }

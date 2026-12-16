@@ -11,6 +11,7 @@ The cargo crate contains four benchmark entry points (plus a shared library), ea
 - [`benches/comparison`](./cargo/benches/comparison/main.rs): Runs the parsing process in different libraries for a number of [projects], and track the number of cycles/instructions and memory consumption with callgrind.
 - [`benches/slang`](./cargo/benches/slang/main.rs): Runs different processes, like parsing, binding, cursor, etc. for just a couple of [projects]. It also uses callgrind.
 - [`benches/slang_v2`](./cargo/benches/slang_v2/main.rs): Runs different processes, like parsing, ir_builder, semantic, etc. for just a couple of [projects]. It also uses callgrind.
+  Next to these per-stage benchmarks, `user_workflow` runs a whole user session through the public API in a single measured process (see below).
 - [`benches/slang_v2_wall_clock`](./cargo/benches/slang_v2_wall_clock/main.rs): Measures the v2 pipeline in [wall-clock time](#wall-clock-benchmarks) instead, using `divan`. This is the suite that can see parallelism.
 - [`src/lib.rs`](./cargo/src/lib.rs): This library contains the code that is tested in the benches, and it adds smoke tests to ensure that the libraries being tested (including Slang) are working as expected.
 
@@ -32,9 +33,26 @@ Each cargo benchmark identifier has the shape:
 - `{function}` is the pipeline stage (`parser`, `cursor`, `query`, `bindings_build`, …) for `slang` / `slang_v2`, or the parser implementation (`slang`, `slang_v2`, `solar`, `tree_sitter`) for `comparison`.
 - `<project>` is one of the entries in [`projects.json`](./projects.json), attached as a `#[bench::<project>("<project>")]` attribute on the function. Functions only list the projects they actually support; in `comparison`, that's how per-parser exclusions (e.g., tree-sitter cannot parse `uniswap`) are expressed.
 
-For example, the name of the Slang V2, IR builder benchmark over the `merkle_proof` project would be `slang_v2::pipeline::ir_builder merkle_proof:(tests :: slang_v2 :: ir_builder :: setup("merkle_...`. The Slang V1 binder-resolve benchmark for the same project would be `slang::bindings::resolve merkle_proof:(...)`.
+For example, the name of the Slang V2, IR builder benchmark over the `merkle_proof` project would be `slang_v2::pipeline::ir_builder merkle_proof:(ir_builder_setup("merkle_proof"))`. The Slang V1 binder-resolve benchmark for the same project would be `slang::bindings::resolve merkle_proof:(...)`.
 
 **Note:** Since `bencher` uses the text output of `gungraun`, names are truncated (as shown above).
+
+### The `user_workflow` benchmark
+
+The per-stage `slang_v2` benchmarks each build the stages before them in their `setup`, outside the measurement. That isolates
+each stage, but also makes it sensitive to whatever state those earlier stages leave behind (like the allocator's free lists, see
+[State of the system before the benchmark](#state-of-the-system-before-the-benchmark)), so a change in one stage can move the
+numbers of the next ones.
+
+[`user_workflow`](./cargo/src/tests/slang_v2/user_workflow.rs) instead measures everything a user of the public API pays for, in
+a single process: inferring the language version, building the `CompilationUnit`, reading its diagnostics, exporting ABIs and
+storage layouts, walking and querying the AST, navigating definitions and references, and finally dropping the unit. Keep in mind:
+
+- Most of its cost is building the `CompilationUnit` (parsing, IR building, and semantic analysis), so a regression in one of the
+  cheaper queries has to be large to move it noticeably. The per-stage benchmarks are still recorded for that level of detail.
+- Since the unit is dropped inside the measurement, DHAT's `At t-end` metrics should always be `0`. Anything else is a leak (or a
+  lazily initialized static). Allocations whose call stack is deeper than DHAT's `--num-callers` (`500`, its maximum) are not
+  attributed to the benchmark at all, though, and a few of the deepest expression-building stacks (in `cooldogs`) already are.
 
 ### Callgrind vs DHAT
 
@@ -55,14 +73,22 @@ However, they don't work well when analyzing the full picture of a compilation u
 
 The [`slang_v2_wall_clock`](./cargo/benches/slang_v2_wall_clock/main.rs) suite covers that gap. It
 uses [`divan`](https://github.com/nvzqz/divan) to measure elapsed time while building a whole
-`CompilationUnit` (parsing, IR building, and semantic analysis behind the public API), plus parsing
-on its own. Alongside each timing it reports throughput (MB/s and files/s), so results stay
-comparable across [projects] of different sizes.
+`CompilationUnit` (parsing, IR building, and semantic analysis behind the public API), each of those
+stages on its own, and walking the AST of a unit that is already built. Alongside each timing it
+reports throughput (MB/s and files/s), so results stay comparable across [projects] of different
+sizes.
 
 The suite also has a `thread_scaling` group, which runs one project on `rayon` pools of 1, 2, 4, 8,
 and 16 threads. The `1` row is the single-thread baseline the others should be read against, so this is
 where to check whether a newly parallel stage pays off — and whether more threads eventually start
 costing more than they save.
+
+Its `ast_visitor` and `ast_analysis` rows read differently: every thread of the pool walks the whole
+AST of the same unit, so the work grows with the pool, and their throughput counts every walk. Up to
+the number of cores, throughput should grow with the pool. One that stays flat or falls as threads
+are added shows them contending over the unit they share. The time of a row says less: an iteration
+lasts as long as its slowest thread, so on a machine with other load it grows with the pool even
+when nothing contends.
 
 Run them with:
 
@@ -89,7 +115,7 @@ Since we're measuring clock time, we cold-run a couple of times, and take the av
 
 ## Projects
 
-The configuration file [`projects.json`](./projects.json) contains the Solidity projects and files that are tested in the above benchmarks. The source for these projects correspond to contracts in Ethereum Mainnet, and they are downloaded from Sourcify (see [`fetch.rs`](./utils/src/fetch.rs)). It's split in two sections:
+The configuration file [`projects.json`](./projects.json) contains the Solidity projects and files that are tested in the above benchmarks. The source for these projects correspond to contracts in Ethereum Mainnet, and they are downloaded from Sourcify (see [`fetch.rs`](./utils/src/fetch.rs)) into `target/benchmarks-inputs`, the first time they are needed. It's split in two sections:
 
 - `projects`: This key contains full Solidity projects. The intention is to test the main entry point as defined by the project, and follow from there all of the dependencies.
 - `files`: This key contains specific files to be tested, that are intended to be self-contained. Each file might or might not be the entrypoint of the Solidity project referred by the hash; for that reason, the entrypoint it must be specified with the `entrypoint` key.
@@ -116,6 +142,10 @@ The instruction count is exact and machine-independent, which is what makes thes
 The cache-hit and estimated-cycle figures, on the other hand, come from a simulated machine model (a generic cache hierarchy)
 rather than the real CPU the benchmark runs on, so they're best read as relative indicators rather than absolute truth.
 
+We also pass `--collect-bus=yes`, so Callgrind reports `Ge` (global bus events): the number of atomic instructions executed.
+Callgrind charges an atomic instruction as one, like any other, and runs threads serially, so neither the instruction count nor
+the estimated cycles see what atomics cost on real hardware, especially when threads contend on them.
+
 More information can be found in the [Callgrind manual](https://valgrind.org/docs/manual/cl-manual.html).
 
 ### How DHAT works
@@ -132,6 +162,7 @@ More information can be found in the [DHAT manual](https://valgrind.org/docs/man
 ### How gungraun works
 
 `gungraun` launches a new process for each benchmark, and runs the benchmark through `valgrind` (including any `setup` or `teardown` stages).
+The exception is the suite-wide `setup` given to `main!`, which `gungraun` runs once, natively, before any benchmark: that is where the benchmark inputs are downloaded (see below).
 It collects the output of the different tools and processes it, so that what we report reflects only the benchmark function and not the
 non-benchmark stages (like `setup`). Callgrind and DHAT achieve this in fundamentally different ways.
 
@@ -209,3 +240,8 @@ For example, in [this case](https://github.com/NomicFoundation/slang/pull/1858) 
 used when loading manifest dependencies, and dropped before
 the actual benchmark, would leave the free-list in different states, essentially affecting
 how the memory allocator behaves when the benchmark runs, and affecting the measurements.
+
+Similarly, once a process has started a second thread, glibc's allocator switches to atomic operations for the rest of its lifetime,
+so spawning threads in a `setup` stage inflates the benchmark's instruction count. This is why each suite downloads its inputs in the
+suite-wide `main!(setup = ...)`, outside of the measured processes, instead of letting the first benchmark's `setup` download them
+(with an HTTP client that spawns threads) whenever `target/benchmarks-inputs` is empty.

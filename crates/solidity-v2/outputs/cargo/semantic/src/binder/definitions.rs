@@ -85,7 +85,6 @@ pub struct EventDefinition {
 #[derive(Debug)]
 pub struct FunctionDefinition {
     pub ir_node: ir::FunctionDefinition,
-    pub externalized_type_id: Option<TypeId>,
     pub(crate) parameters_scope_id: ScopeId,
 }
 
@@ -346,6 +345,22 @@ impl Definition {
         )
     }
 
+    /// Whether this is a kind of contract member that can be named in an
+    /// expression, like `C.f.selector` or `C.S(...)`: any but a modifier.
+    pub(crate) fn is_contract_member_usable_in_expression(&self) -> bool {
+        matches!(
+            self,
+            Self::Constant(_)
+                | Self::Enum(_)
+                | Self::Error(_)
+                | Self::Event(_)
+                | Self::Function(_)
+                | Self::StateVariable(_)
+                | Self::Struct(_)
+                | Self::UserDefinedValueType(_)
+        )
+    }
+
     /// Whether this is a function, state variable or constant declared
     /// `private`.
     pub(crate) fn is_private(&self) -> bool {
@@ -405,11 +420,14 @@ impl Definition {
             Self::Function(function_definition) => {
                 function_definition.ir_node.is_externally_visible()
             }
+            // From outside the contract a state variable can only be reached
+            // through its getter, so a public one is not visible if its getter
+            // couldn't be computed.
             Self::StateVariable(variable_definition) => {
                 matches!(
                     variable_definition.ir_node.attributes.visibility,
                     ir::StateVariableVisibility::Public
-                )
+                ) && variable_definition.getter.is_some()
             }
             _ => true,
         }
@@ -504,7 +522,6 @@ impl Definition {
         );
         Self::Function(FunctionDefinition {
             ir_node: Arc::clone(ir_node),
-            externalized_type_id: None,
             parameters_scope_id,
         })
     }

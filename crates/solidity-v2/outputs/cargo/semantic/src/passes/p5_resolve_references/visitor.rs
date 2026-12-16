@@ -4,10 +4,12 @@ use slang_solidity_v2_common::collections::{DefaultWithCapacity, Set};
 use slang_solidity_v2_common::diagnostics::kinds::resolution::{
     IdentifierNotFound, MemberNotFound,
 };
-use slang_solidity_v2_common::diagnostics::kinds::structure::DuplicateNamedArgument;
+use slang_solidity_v2_common::diagnostics::kinds::structure::{
+    DuplicateNamedArgument, ReturnValueInModifier,
+};
 use slang_solidity_v2_common::diagnostics::kinds::type_system::{
     CallOptionsAlreadySet, CallOptionsNotAllowed, CompoundAssignmentToTuple, EmptyArrayLiteral,
-    ModifierOutsideFunctionHeader,
+    ModifierOutsideFunctionHeader, WrongReturnValueCount,
 };
 use slang_solidity_v2_ir::ir;
 use slang_solidity_v2_ir::ir::NodeIdentity;
@@ -16,9 +18,7 @@ use slang_solidity_v2_ir::ir::visitor::Visitor;
 use super::Pass;
 use crate::binder::{Definition, Reference, Resolution, Typing, UsingOperator};
 use crate::built_ins::InternalBuiltIn;
-use crate::passes::common::{
-    IdentifierPathTarget, filter_overridden_definitions, filter_overridden_definitions_by_selector,
-};
+use crate::passes::common::{IdentifierPathContext, filter_overridden_definitions};
 use crate::types::{AddressType, CallMode, Number, TupleType, Type};
 
 impl Visitor for Pass<'_> {
@@ -92,8 +92,9 @@ impl Visitor for Pass<'_> {
     }
 
     fn enter_function_definition(&mut self, node: &ir::FunctionDefinition) -> bool {
+        let is_constructor = matches!(node.kind, ir::FunctionKind::Constructor);
         for modifier_invocation in node.attributes.modifier_invocations.iter() {
-            self.resolve_modifier_invocation(modifier_invocation);
+            self.resolve_modifier_invocation(modifier_invocation, is_constructor);
         }
 
         self.enter_scope_for_node_id(node.id());
@@ -491,59 +492,18 @@ impl Visitor for Pass<'_> {
         // we need to resolve the identifier at this point that we already have
         // typing information of the operand expression
         let operand_typing = self.check_typing_of_expression(&node.operand).clone();
-        let member_resolution =
-            self.resolve_symbol_in_typing(&operand_typing, node.member.unparse());
-        // `super.f` sees the bases' functions as declared. Any other member,
-        // whether reached through a contract value or a type name, collapses
-        // by selector.
-        let resolution = if matches!(operand_typing, Typing::Super(_)) {
-            filter_overridden_definitions(self.binder, self.types, member_resolution)
-        } else {
-            filter_overridden_definitions_by_selector(self.binder, self.types, member_resolution)
-        };
-
-        // If the operand is either `this` or a contract/interface reference
-        // type, then resolve the member typing as a contract member. This
-        // handles public getters and visibility changes for public methods.
-        let typing = if self.typing_is_contract_reference(&operand_typing) {
-            self.typing_of_resolution_as_contract_member(&resolution)
-        } else {
-            self.typing_of_resolution(&resolution)
-        };
+        let operand_is_unresolved = matches!(operand_typing, Typing::Unresolved);
+        let context = self.member_context(&operand_typing);
+        let resolution = self.resolve_member(context, node.member.unparse());
+        let typing = self.typing_of_member(context, &resolution);
         if matches!(typing, Typing::Unresolved) && self.resolves_to_modifier(&resolution) {
             self.push_diagnostic(node, ModifierOutsideFunctionHeader);
         }
-
-        // Special cases: see `adjust_member_access_type_for_operand`
-        let typing = match typing {
-            Typing::Resolved(type_id) => Typing::Resolved(
-                self.adjust_member_access_type_for_operand(type_id, &operand_typing),
-            ),
-            Typing::This(type_id) => {
-                Typing::This(self.adjust_member_access_type_for_operand(type_id, &operand_typing))
-            }
-            Typing::Undetermined(type_ids) => Typing::Undetermined(
-                type_ids
-                    .into_iter()
-                    .map(|type_id| {
-                        self.adjust_member_access_type_for_operand(type_id, &operand_typing)
-                    })
-                    .collect(),
-            ),
-            Typing::Unresolved
-            | Typing::BuiltIn(_)
-            | Typing::NewExpression(_)
-            | Typing::Super(_) => typing,
-        };
-
-        // Store the typing
         self.binder.set_node_typing(node.id(), typing);
 
         // A member the operand's type does not provide. An operand that did
         // not resolve is already reported, so it is not reported again here.
-        if matches!(resolution, Resolution::Unresolved)
-            && !matches!(operand_typing, Typing::Unresolved)
-        {
+        if matches!(resolution, Resolution::Unresolved) && !operand_is_unresolved {
             let name = node.member.unparse().to_owned();
             self.push_diagnostic(&node.member, MemberNotFound { name });
         }
@@ -676,8 +636,8 @@ impl Visitor for Pass<'_> {
     fn visit_super_keyword(&mut self, node: &ir::SuperKeyword) {
         // `super` is anchored at the contract it is written in, which is the
         // lexical one here; the contract being compiled decides the
-        // linearisation the enclosing contract is searched in. A library is in no
-        // linearisation, so it encloses nothing.
+        // linearisation the enclosing contract is searched in. A library can't
+        // be inherited from, so it encloses nothing.
         let enclosing_contract = self.current_contract_node_id().filter(|node_id| {
             matches!(
                 self.binder
@@ -711,7 +671,7 @@ impl Visitor for Pass<'_> {
 
     fn enter_emit_statement(&mut self, node: &ir::EmitStatement) -> bool {
         // Resolved on entering, since leaving reads the event's reference.
-        self.resolve_emit_or_revert_target(&node.event, IdentifierPathTarget::Event);
+        self.resolve_emit_or_revert_target(&node.event, IdentifierPathContext::Event);
         true
     }
 
@@ -798,7 +758,7 @@ impl Visitor for Pass<'_> {
 
     fn enter_revert_statement(&mut self, node: &ir::RevertStatement) -> bool {
         // Resolved on entering, since leaving reads the error's reference.
-        self.resolve_emit_or_revert_target(&node.error, IdentifierPathTarget::Error);
+        self.resolve_emit_or_revert_target(&node.error, IdentifierPathContext::Error);
         true
     }
 
@@ -856,8 +816,29 @@ impl Visitor for Pass<'_> {
     }
 
     fn leave_return_statement(&mut self, node: &ir::ReturnStatement) {
-        if let Some(expression) = &node.expression {
-            self.check_type_of_value_expression(expression);
+        let returned_type_id = if let Some(expression) = &node.expression {
+            let type_id = self.check_type_of_value_expression(expression);
+            if self.is_in_modifier_scope() {
+                self.push_diagnostic(node, ReturnValueInModifier);
+            }
+            type_id
+        } else {
+            Some(self.types.void())
+        };
+        if let Some(returned_type_id) = returned_type_id
+            && let Some(function_id) = self.current_function_node_id()
+            && let Some(type_id) = self.binder.node_typing(function_id).as_type_id()
+            && let Type::Function(function_type) = self.types.get_type_by_id(type_id)
+        {
+            let value_count = |type_id| match self.types.get_type_by_id(type_id) {
+                Type::Tuple(tuple) => tuple.types.len(),
+                _ => 1,
+            };
+            let given = value_count(returned_type_id);
+            let expected = value_count(function_type.return_type);
+            if given != expected {
+                self.push_diagnostic(node, WrongReturnValueCount { given, expected });
+            }
         }
     }
 
