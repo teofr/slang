@@ -6,7 +6,6 @@ use slang_solidity_v2_common::diagnostics::kinds::structure::{
 };
 use slang_solidity_v2_common::files::FileId;
 use slang_solidity_v2_common::nodes::NodeId;
-use slang_solidity_v2_common::versions::LanguageVersion;
 use slang_solidity_v2_ir::ir;
 
 use crate::binder::{
@@ -28,20 +27,13 @@ mod visitor;
 pub fn run(
     files: &[impl SemanticFile],
     binder: &mut Binder,
-    language_version: LanguageVersion,
     diagnostics: &mut DiagnosticCollection,
 ) {
     // Import aliases are noted as they are declared, so that the alias
     // resolution below doesn't have to look for them among all definitions.
     let mut imported_symbol_ids = Vec::new();
     for file in files {
-        Pass::visit_file(
-            file,
-            binder,
-            language_version,
-            diagnostics,
-            &mut imported_symbol_ids,
-        );
+        Pass::visit_file(file, binder, diagnostics, &mut imported_symbol_ids);
     }
 
     // The default-import graph is now final. Precompute each file's transitive
@@ -84,7 +76,6 @@ struct Pass<'a, F: SemanticFile> {
     // placeholder.
     modifier_placeholder_found: Option<bool>,
     binder: &'a mut Binder,
-    language_version: LanguageVersion,
     diagnostics: &'a mut DiagnosticCollection,
     // Accumulates the node ids of the import aliases declared while visiting,
     // across all the files of the compilation unit, for `run` to resolve once
@@ -96,7 +87,6 @@ impl<'a, F: SemanticFile> Pass<'a, F> {
     fn visit_file(
         file: &'a F,
         binder: &'a mut Binder,
-        language_version: LanguageVersion,
         diagnostics: &'a mut DiagnosticCollection,
         imported_symbol_ids: &'a mut Vec<NodeId>,
     ) {
@@ -107,7 +97,6 @@ impl<'a, F: SemanticFile> Pass<'a, F> {
             unchecked_depth: 0,
             modifier_placeholder_found: None,
             binder,
-            language_version,
             diagnostics,
             imported_symbol_ids,
         };
@@ -209,12 +198,13 @@ impl<'a, F: SemanticFile> Pass<'a, F> {
         self.binder.insert_definition_in_scope(definition, scope_id);
     }
 
+    // `None` means the import could not be resolved. That is reported when the
+    // compilation unit is built, so nothing is reported here. An import of a file
+    // missing from the compilation still returns that file's ID.
     fn resolve_import_path(&self, import_node_id: NodeId) -> Option<FileId> {
         self.current_file
             .resolved_import_by_node_id(import_node_id)
             .cloned()
-
-        // TODO(validation) SDR[22]: emit an error/warning if the file cannot be resolved
     }
 
     // Collects *all* the sequential parameters making and registering

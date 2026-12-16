@@ -3,122 +3,296 @@ use std::sync::Arc;
 
 use slang_solidity_v2_common::diagnostics::kinds::DiagnosticKind;
 use slang_solidity_v2_common::diagnostics::kinds::resolution::{
-    AmbiguousReference, IdentifierNotFound, IdentifierNotNamespace, NamespaceMemberNotFound,
+    AmbiguousReference, ContractNotBase, DeclarationKind, IdentifierNotError, IdentifierNotEvent,
+    IdentifierNotFound, IdentifierNotModifier, IdentifierNotModifierOrBase, IdentifierNotNamespace,
+    IdentifierNotTypeName, ModifierNotInContractHierarchy, NamespaceMemberNotFound,
+    OverrideNotAContract, UsingClauseFunctionNotFreeOrLibrary, UsingClauseNotFunction,
+    UsingClauseNotLibrary,
 };
 use slang_solidity_v2_common::diagnostics::kinds::semantic::OverridableKind;
+use slang_solidity_v2_common::diagnostics::kinds::type_system::InvalidBase;
 use slang_solidity_v2_common::nodes::NodeId;
 use slang_solidity_v2_ir::ir;
 
 use crate::binder::{Binder, Definition, DefinitionIds, Reference, Resolution, ScopeId, Typing};
 use crate::types::{FunctionType, Type, TypeId, TypeRegistry};
 
-/// The kind of declaration an `IdentifierPath` is expected to name. Mostly
-/// declarative for now with only some variants having semantic impact when
-/// reporting errors.
+/// What an `IdentifierPath` is written to name. Lookup never filters by kind:
+/// the nearest declaration wins, whatever its kind. The context picks how the
+/// identifiers after the first are looked up, then decides whether the
+/// declaration the path ends at is acceptable.
 #[derive(Clone, Copy)]
-pub(crate) enum IdentifierPathTarget {
-    /// A user-defined type, like a struct, an enum or a contract.
+pub(crate) enum IdentifierPathContext {
+    /// A type name: a contract, interface, struct, enum or user-defined value
+    /// type.
     Type,
-    /// A contract or interface, as a base or in an `override` list.
-    Contract,
-    Error,
-    Event,
-    /// A modifier, or a base contract whose constructor is invoked.
-    Modifier,
-}
-
-/// The first identifier of an `IdentifierPath` that fails to resolve to a
-/// single declaration. The identifiers after it cannot resolve and are not
-/// considered.
-pub(crate) enum PathResolutionFailure {
-    /// Every identifier resolves to a single declaration (or a built-in).
-    None,
-    /// The identifier at this index resolves to nothing, or is reached
-    /// through an alias that leads nowhere.
-    Unresolved(usize),
-    /// The identifier at this index names an overload set, or the overrides
-    /// of a virtual modifier. A redeclaration also names several
-    /// declarations, but is reported on its own.
-    Ambiguous {
-        index: usize,
-        is_modifier_override_set: bool,
+    /// The type of a `type(...)` expression, which may also name a library.
+    TypeExpression,
+    /// A base in an inheritance list.
+    Base,
+    /// An entry of an `override` list.
+    Override,
+    /// A modifier invocation in the header of a function of `contract_id`,
+    /// if any: a modifier of its hierarchy or, on its constructor, a base
+    /// whose constructor is invoked.
+    ModifierInvocation {
+        contract_id: Option<NodeId>,
+        is_constructor: bool,
     },
-    /// The identifier at this index is a qualifier naming a declaration that
-    /// has no members, like a variable or a struct.
-    NotANamespace(usize),
+    /// The library of a `using L for` directive.
+    UsingLibrary,
+    /// A function of a `using {f} for` directive.
+    UsingFunction,
+    /// The event of an `emit`.
+    Event,
+    /// The error of a `revert`.
+    Error,
 }
 
-/// The outcome of resolving an `IdentifierPath`.
-pub(crate) struct PathResolution {
-    /// The resolution of the last identifier, with symbol aliases followed.
-    pub(crate) resolution: Resolution,
-    pub(crate) failure: PathResolutionFailure,
-}
-
-impl PathResolution {
-    /// The identifier that failed to resolve, with the diagnostic to report
-    /// for it: the head of the path is undeclared, any later identifier is a
-    /// member that the preceding one does not provide, a qualifier without
-    /// members is not a namespace, and an identifier naming several
-    /// declarations is ambiguous. The last identifier is expected to name a
-    /// `target`: an event, or the overrides of a modifier, may be ambiguous,
-    /// as they are narrowed down later.
-    pub(crate) fn unresolved_identifier<'a>(
-        &self,
-        identifier_path: &'a ir::IdentifierPath,
-        target: IdentifierPathTarget,
-    ) -> Option<(&'a ir::Identifier, DiagnosticKind)> {
-        let is_last = |index: usize| index == identifier_path.len() - 1;
-        match self.failure {
-            PathResolutionFailure::None => None,
-            PathResolutionFailure::Unresolved(index) => {
-                let identifier = &identifier_path[index];
-                let kind = if index == 0 {
-                    IdentifierNotFound.into()
-                } else {
-                    namespace_member_not_found(identifier_path, index).into()
-                };
-                Some((identifier, kind))
-            }
-            PathResolutionFailure::Ambiguous {
-                index,
-                is_modifier_override_set,
-            } => {
-                let may_be_ambiguous = match target {
-                    IdentifierPathTarget::Event => true,
-                    IdentifierPathTarget::Modifier => is_modifier_override_set,
-                    _ => false,
-                };
-                if may_be_ambiguous && is_last(index) {
-                    return None;
-                }
-                let identifier = &identifier_path[index];
-                let kind = AmbiguousReference {
-                    name: identifier.unparse().to_owned(),
-                }
-                .into();
-                Some((identifier, kind))
-            }
-            PathResolutionFailure::NotANamespace(index) => {
-                let identifier = &identifier_path[index];
-                let kind = IdentifierNotNamespace {
-                    name: identifier.unparse().to_owned(),
-                }
-                .into();
-                Some((identifier, kind))
-            }
+impl IdentifierPathContext {
+    /// How an identifier after the first is looked up in the namespace the
+    /// previous one names. An event or error is named as a member of a type
+    /// name used as a value, like `C.E` in an expression.
+    fn member_resolver(self) -> fn(&Binder, ScopeId, &str) -> Resolution {
+        match self {
+            Self::Event | Self::Error => Binder::resolve_in_scope_as_expression_member,
+            Self::Type
+            | Self::TypeExpression
+            | Self::Base
+            | Self::Override
+            | Self::ModifierInvocation { .. }
+            | Self::UsingLibrary
+            | Self::UsingFunction => Binder::resolve_in_scope_as_namespace,
         }
     }
 
-    /// Whether the last identifier names the overrides of a virtual modifier.
-    pub(crate) fn is_modifier_override_set(&self) -> bool {
-        matches!(
-            self.failure,
-            PathResolutionFailure::Ambiguous {
-                is_modifier_override_set: true,
-                ..
-            }
-        ) && matches!(self.resolution, Resolution::Ambiguous(_))
+    /// Whether the path may end at an overload set, which is narrowed to one
+    /// declaration after resolution: any overloads of an event, by the
+    /// arguments of the `emit`, and the overrides of a virtual modifier, by
+    /// the contract it runs in. Every declaration of the set is still checked
+    /// for its kind.
+    fn accepts_overload_set(self, set_kind: OverloadSetKind) -> bool {
+        match self {
+            Self::Event => true,
+            Self::ModifierInvocation { .. } => matches!(set_kind, OverloadSetKind::Modifier),
+            Self::Type
+            | Self::TypeExpression
+            | Self::Base
+            | Self::Override
+            | Self::UsingLibrary
+            | Self::UsingFunction
+            | Self::Error => false,
+        }
+    }
+
+    /// Checks a single declaration the path ends at.
+    fn check_definition(
+        self,
+        binder: &Binder,
+        definition_id: NodeId,
+    ) -> Result<(), DiagnosticKind> {
+        let definition = binder
+            .find_definition_by_id(definition_id)
+            .expect("a resolution names a registered definition");
+        let found = diagnostic_declaration_kind(definition);
+        match self {
+            Self::Type => match definition {
+                Definition::Contract(_)
+                | Definition::Interface(_)
+                | Definition::Struct(_)
+                | Definition::Enum(_)
+                | Definition::UserDefinedValueType(_) => Ok(()),
+                _ => Err(IdentifierNotTypeName { found }.into()),
+            },
+            Self::TypeExpression => match definition {
+                Definition::Library(_) => Ok(()),
+                _ => Self::Type.check_definition(binder, definition_id),
+            },
+            Self::Base => match definition {
+                Definition::Contract(_) | Definition::Interface(_) => Ok(()),
+                _ => Err(InvalidBase.into()),
+            },
+            Self::Override => match definition {
+                Definition::Contract(_) | Definition::Interface(_) => Ok(()),
+                _ => Err(OverrideNotAContract.into()),
+            },
+            Self::UsingLibrary => match definition {
+                Definition::Library(_) => Ok(()),
+                _ => Err(UsingClauseNotLibrary { found }.into()),
+            },
+            Self::UsingFunction => match definition {
+                Definition::Function(_) if is_free_or_library_function(binder, definition_id) => {
+                    Ok(())
+                }
+                Definition::Function(_) => Err(UsingClauseFunctionNotFreeOrLibrary.into()),
+                _ => Err(UsingClauseNotFunction { found }.into()),
+            },
+            Self::ModifierInvocation {
+                contract_id,
+                is_constructor,
+            } => match definition {
+                // A free function cannot have modifiers at all, which is
+                // reported on its own.
+                Definition::Modifier(_) => match contract_id {
+                    Some(contract_id)
+                        if !definition_is_in_hierarchy_of_contract(
+                            binder,
+                            definition_id,
+                            contract_id,
+                        ) =>
+                    {
+                        Err(ModifierNotInContractHierarchy.into())
+                    }
+                    _ => Ok(()),
+                },
+                Definition::Contract(_) | Definition::Interface(_) if is_constructor => {
+                    match contract_id {
+                        Some(contract_id)
+                            if !definition_is_base_of_contract(
+                                binder,
+                                definition_id,
+                                contract_id,
+                            ) =>
+                        {
+                            let contract = binder
+                                .find_definition_by_id(contract_id)
+                                .expect("a constructor's contract is a registered definition");
+                            Err(ContractNotBase {
+                                name: definition.identifier().unparse().to_owned(),
+                                contract_name: contract.identifier().unparse().to_owned(),
+                            }
+                            .into())
+                        }
+                        _ => Ok(()),
+                    }
+                }
+                _ if is_constructor => Err(IdentifierNotModifierOrBase { found }.into()),
+                _ => Err(IdentifierNotModifier { found }.into()),
+            },
+            Self::Event => match definition {
+                Definition::Event(_) => Ok(()),
+                _ => Err(IdentifierNotEvent { found }.into()),
+            },
+            Self::Error => match definition {
+                Definition::Error(_) => Ok(()),
+                _ => Err(IdentifierNotError { found }.into()),
+            },
+        }
+    }
+}
+
+/// The kind of `definition`, which an identifier path names.
+fn diagnostic_declaration_kind(definition: &Definition) -> DeclarationKind {
+    match definition {
+        Definition::Contract(_) => DeclarationKind::Contract,
+        Definition::Interface(_) => DeclarationKind::Interface,
+        Definition::Library(_) => DeclarationKind::Library,
+        Definition::Struct(_) => DeclarationKind::Struct,
+        Definition::Enum(_) => DeclarationKind::Enum,
+        Definition::EnumMember(_) => DeclarationKind::EnumMember,
+        Definition::UserDefinedValueType(_) => DeclarationKind::UserDefinedValueType,
+        Definition::Function(_) => DeclarationKind::Function,
+        Definition::Modifier(_) => DeclarationKind::Modifier,
+        Definition::Event(_) => DeclarationKind::Event,
+        Definition::Error(_) => DeclarationKind::Error,
+        Definition::StateVariable(_) => DeclarationKind::StateVariable,
+        Definition::Constant(_) => DeclarationKind::Constant,
+        Definition::Variable(_) => DeclarationKind::LocalVariable,
+        Definition::Parameter(_) => DeclarationKind::Parameter,
+        Definition::Import(_) => DeclarationKind::ImportAlias,
+        Definition::ImportedSymbol(_) => {
+            unreachable!("an identifier path follows symbol aliases")
+        }
+        // A struct is not a namespace a path can continue through (see
+        // `find_definition_namespace_scope_id`), and no pass enters a struct's
+        // scope as a lexical scope, so neither a qualified nor a first
+        // identifier finds its members. Likewise, the parameters of a function
+        // type and Yul declarations live in scopes that paths never search.
+        Definition::StructMember(_)
+        | Definition::TypeParameter(_)
+        | Definition::YulFunction(_)
+        | Definition::YulParameter(_)
+        | Definition::YulVariable(_) => {
+            unreachable!(
+                "an identifier path cannot name a struct member, a function type's parameter or a Yul declaration"
+            )
+        }
+    }
+}
+
+/// Whether the function `definition_id` is free, ie. has no enclosing
+/// definition, or is declared in a library.
+fn is_free_or_library_function(binder: &Binder, definition_id: NodeId) -> bool {
+    binder
+        .enclosing_definition_node_id(definition_id)
+        .is_none_or(|enclosing_id| {
+            matches!(
+                binder.find_definition_by_id(enclosing_id),
+                Some(Definition::Library(_))
+            )
+        })
+}
+
+/// Whether `base_id` is one of the bases of `contract_id`. A contract whose
+/// bases failed to linearise is reported on its own, so anything may be one of
+/// its bases.
+fn definition_is_base_of_contract(binder: &Binder, base_id: NodeId, contract_id: NodeId) -> bool {
+    let bases = binder.get_linearised_bases(contract_id);
+    bases.is_empty() || bases.iter().skip(1).any(|base| *base == base_id)
+}
+
+/// Whether the member `member_id` is declared in `contract_id` or in one of its
+/// bases. A library has no bases. A contract whose bases failed to linearise
+/// is reported on its own, so any member may be in its hierarchy.
+fn definition_is_in_hierarchy_of_contract(
+    binder: &Binder,
+    member_id: NodeId,
+    contract_id: NodeId,
+) -> bool {
+    let Some(owner_id) = binder.enclosing_definition_node_id(member_id) else {
+        return false;
+    };
+    let bases = binder.get_linearised_bases(contract_id);
+    owner_id == contract_id || bases.is_empty() || bases.contains(&owner_id)
+}
+
+/// Why an `IdentifierPath` resolution stops at one of its identifiers.
+enum IdentifierPathStop {
+    /// It is reported on its own: a redeclaration where it is declared, and
+    /// an import of a file that could not be resolved where it is imported.
+    ReportedElsewhere,
+    /// It is reported here: it does not name a single declaration, names one
+    /// without the members the path goes on to, or, as the last identifier,
+    /// names a declaration of a kind the context cannot take.
+    Report(DiagnosticKind),
+}
+
+/// The first identifier of an `IdentifierPath` that does not name a
+/// declaration the path can use, with the diagnostic to report for it.
+struct IdentifierPathFailure {
+    index: usize,
+    kind: DiagnosticKind,
+}
+
+/// The outcome of resolving an `IdentifierPath`.
+pub(crate) struct IdentifierPathResolution {
+    /// The resolution of the last identifier, with symbol aliases followed:
+    /// a single declaration, or an overload set the context accepts, to be
+    /// narrowed after resolution. Unresolved when the path fails.
+    pub(crate) resolution: Resolution,
+    failure: Option<IdentifierPathFailure>,
+}
+
+impl IdentifierPathResolution {
+    /// The identifier that failed to resolve, with the diagnostic to report
+    /// for it.
+    pub(crate) fn diagnostic<'a>(
+        &self,
+        identifier_path: &'a ir::IdentifierPath,
+    ) -> Option<(&'a ir::Identifier, DiagnosticKind)> {
+        self.failure
+            .as_ref()
+            .map(|failure| (&identifier_path[failure.index], failure.kind.clone()))
     }
 }
 
@@ -138,128 +312,246 @@ pub(crate) fn namespace_member_not_found(
     }
 }
 
-/// Resolves an `IdentifierPath` starting from the given scope, creating
-/// `Reference`s for all its elements. It will follow through
-/// contracts/interfaces/libraries as well as imports and treat them as
-/// namespaces. Returns the resolution of the last reference.
-pub(crate) fn resolve_identifier_path_as_type_in_scope(
+/// Resolves an `IdentifierPath` written in `context`, starting from the given
+/// scope, and creates `Reference`s for all its elements. The first identifier
+/// is looked up lexically, and each later one as a member of the namespace
+/// (contract, interface, library or import) the previous one names, in the
+/// way the context resolves members. Lookup never filters by kind: the
+/// context only judges what the last identifier names.
+///
+/// The path stops at the first identifier that does not name a declaration it
+/// can use, which is reported unless it is reported on its own.
+pub(crate) fn resolve_identifier_path(
     binder: &mut Binder,
     identifier_path: &ir::IdentifierPath,
     starting_scope_id: ScopeId,
-) -> PathResolution {
-    resolve_path_in_scope(
-        binder,
-        identifier_path,
-        starting_scope_id,
-        Binder::resolve_in_scope_as_namespace,
-    )
-}
-
-/// Resolves the event of an `emit` or the error of a `revert`, whose segments
-/// are members of a type name used as a value, like `C.E` in an expression.
-pub(crate) fn resolve_identifier_path_as_expression_in_scope(
-    binder: &mut Binder,
-    identifier_path: &ir::IdentifierPath,
-    starting_scope_id: ScopeId,
-) -> PathResolution {
-    resolve_path_in_scope(
-        binder,
-        identifier_path,
-        starting_scope_id,
-        Binder::resolve_in_scope_as_expression_member,
-    )
-}
-
-fn resolve_path_in_scope(
-    binder: &mut Binder,
-    identifier_path: &ir::IdentifierPath,
-    starting_scope_id: ScopeId,
-    resolve_member: fn(&Binder, ScopeId, &str) -> Resolution,
-) -> PathResolution {
-    let mut scope_id = Some(starting_scope_id);
-    let mut resolution = Resolution::Unresolved;
-    let mut failure = PathResolutionFailure::None;
-    let mut is_reportable = true;
-
-    for (index, identifier) in identifier_path.iter().enumerate() {
-        let symbol = identifier.unparse();
-        resolution = if let Some(scope_id) = scope_id {
-            if index == 0 {
-                // we use lexical resolution only in the first segment of the identifier path
-                binder.resolve_in_scope(scope_id, symbol)
-            } else {
-                resolve_member(binder, scope_id, symbol)
+    context: IdentifierPathContext,
+) -> IdentifierPathResolution {
+    match resolve_identifier_path_internal(binder, identifier_path, starting_scope_id, context) {
+        Ok(resolution) => IdentifierPathResolution {
+            resolution,
+            failure: None,
+        },
+        Err((index, stop)) => {
+            // The path names nothing from the identifier it stops at onwards.
+            // TODO: keep what that identifier names for tooling, while still
+            // treating it as unresolved for the analysis.
+            binder.fixup_reference(identifier_path[index].id(), Resolution::Unresolved);
+            for identifier in &identifier_path[index + 1..] {
+                binder.insert_reference(Reference::new(
+                    Arc::clone(identifier),
+                    Resolution::Unresolved,
+                ));
             }
-        } else {
-            Resolution::Unresolved
-        };
-        let is_unresolved = matches!(resolution, Resolution::Unresolved);
-
-        let reference = Reference::new(Arc::clone(identifier), resolution.clone());
-        binder.insert_reference(reference);
-
-        resolution = binder.follow_symbol_aliases(resolution);
-
-        // Only the first identifier not resolving to a single declaration is
-        // reported. An alias leading nowhere is reported where it is
-        // imported, so ambiguity is judged after following aliases but
-        // unresolution before.
-        if is_reportable {
-            if is_unresolved {
-                failure = PathResolutionFailure::Unresolved(index);
-            } else if let Resolution::Ambiguous(definition_ids) = &resolution
-                && is_overload_or_override_set(binder, definition_ids)
-            {
-                failure = PathResolutionFailure::Ambiguous {
-                    index,
-                    is_modifier_override_set: definition_ids.iter().all(|definition_id| {
-                        matches!(
-                            binder.find_definition_by_id(*definition_id),
-                            Some(Definition::Modifier(_))
-                        )
-                    }),
-                };
+            let failure = match stop {
+                IdentifierPathStop::ReportedElsewhere => None,
+                IdentifierPathStop::Report(kind) => Some(IdentifierPathFailure { index, kind }),
+            };
+            IdentifierPathResolution {
+                resolution: Resolution::Unresolved,
+                failure,
             }
-            is_reportable &= matches!(resolution, Resolution::Definition(_));
-        }
-
-        // Change the resolution scope to be that of the last resolved
-        // definition, so we can resolve the next identifier in the path.
-        scope_id = resolution
-            .as_definition_id()
-            .and_then(|definition_id| find_definition_namespace_scope_id(binder, definition_id));
-
-        // A qualifier with no scope to look its member up in. An import of a
-        // file that could not be resolved is reported where it is imported.
-        if is_reportable && scope_id.is_none() && index + 1 < identifier_path.len() {
-            let is_unresolved_import = resolution.as_definition_id().is_some_and(|definition_id| {
-                matches!(
-                    binder.find_definition_by_id(definition_id),
-                    Some(Definition::Import(_))
-                )
-            });
-            if !is_unresolved_import {
-                failure = PathResolutionFailure::NotANamespace(index);
-            }
-            is_reportable = false;
         }
     }
-    PathResolution {
-        resolution,
-        failure,
-    }
 }
 
-/// Whether the declarations sharing a name are overloads or overrides of each
-/// other, rather than a redeclaration. Only functions and events can be
-/// overloaded, and modifiers resolve to all of their overrides.
-fn is_overload_or_override_set(binder: &Binder, definition_ids: &[NodeId]) -> bool {
-    definition_ids.iter().all(|definition_id| {
-        matches!(
-            binder.find_definition_by_id(*definition_id),
-            Some(Definition::Function(_) | Definition::Event(_) | Definition::Modifier(_))
+/// Resolves the identifiers of the path in order, returning what the last one
+/// names, or else the index of the identifier the path stops at, and why.
+fn resolve_identifier_path_internal(
+    binder: &mut Binder,
+    identifier_path: &ir::IdentifierPath,
+    starting_scope_id: ScopeId,
+    context: IdentifierPathContext,
+) -> Result<Resolution, (usize, IdentifierPathStop)> {
+    let resolve_member = context.member_resolver();
+    let last_index = identifier_path.len() - 1;
+
+    let mut scope_id = starting_scope_id;
+    for index in 0..last_index {
+        let stop_at = |stop: IdentifierPathStop| (index, stop);
+        let resolution = resolve_identifier_path_component(
+            binder,
+            identifier_path,
+            index,
+            scope_id,
+            resolve_member,
         )
-    })
+        .map_err(stop_at)?;
+        scope_id = find_resolved_qualifier_scope_id(binder, &identifier_path[index], &resolution)
+            .map_err(stop_at)?;
+    }
+
+    let stop_at = |stop: IdentifierPathStop| (last_index, stop);
+    let resolution = resolve_identifier_path_component(
+        binder,
+        identifier_path,
+        last_index,
+        scope_id,
+        resolve_member,
+    )
+    .map_err(stop_at)?;
+    check_identifier_path_last_component(
+        binder,
+        context,
+        &identifier_path[last_index],
+        &resolution,
+    )
+    .map_err(stop_at)?;
+    Ok(resolution)
+}
+
+/// Looks up the identifier at `index` in `scope_id`: lexically for the first
+/// one, and with `resolve_member` for a later one. Records the reference to
+/// what it finds, and returns that with symbol aliases followed.
+fn resolve_identifier_path_component(
+    binder: &mut Binder,
+    identifier_path: &ir::IdentifierPath,
+    index: usize,
+    scope_id: ScopeId,
+    resolve_member: fn(&Binder, ScopeId, &str) -> Resolution,
+) -> Result<Resolution, IdentifierPathStop> {
+    let identifier = &identifier_path[index];
+    let symbol = identifier.unparse();
+    let found = if index == 0 {
+        binder.resolve_in_scope(scope_id, symbol)
+    } else {
+        resolve_member(binder, scope_id, symbol)
+    };
+    binder.insert_reference(Reference::new(Arc::clone(identifier), found.clone()));
+
+    // An alias leading nowhere is reported where it is imported, so
+    // unresolution is judged before following aliases.
+    match found {
+        Resolution::Unresolved if index == 0 => {
+            Err(IdentifierPathStop::Report(IdentifierNotFound.into()))
+        }
+        Resolution::Unresolved => Err(IdentifierPathStop::Report(
+            namespace_member_not_found(identifier_path, index).into(),
+        )),
+        found => Ok(binder.follow_symbol_aliases(found)),
+    }
+}
+
+/// The scope a qualifier names, to look the next identifier up in, or else
+/// why the path stops at it.
+fn find_resolved_qualifier_scope_id(
+    binder: &Binder,
+    qualifier: &ir::Identifier,
+    resolution: &Resolution,
+) -> Result<ScopeId, IdentifierPathStop> {
+    match resolution {
+        Resolution::Definition(definition_id) => {
+            find_definition_namespace_scope_id(binder, *definition_id).ok_or_else(|| {
+                if is_unresolved_import(binder, *definition_id) {
+                    IdentifierPathStop::ReportedElsewhere
+                } else {
+                    IdentifierPathStop::Report(
+                        IdentifierNotNamespace {
+                            name: qualifier.unparse().to_owned(),
+                        }
+                        .into(),
+                    )
+                }
+            })
+        }
+        Resolution::Ambiguous(definition_ids) => {
+            Err(if overload_set_kind(binder, definition_ids).is_some() {
+                IdentifierPathStop::Report(ambiguous_reference(qualifier))
+            } else {
+                // Declarations of different kinds sharing a name are a redeclaration,
+                // which is reported where they are declared.
+                IdentifierPathStop::ReportedElsewhere
+            })
+        }
+        // An alias leading nowhere is reported where it is imported. A
+        // built-in has no members a path can name, and is not reachable from
+        // where paths resolve.
+        Resolution::Unresolved | Resolution::BuiltIn(_) => {
+            Err(IdentifierPathStop::ReportedElsewhere)
+        }
+    }
+}
+
+/// Checks that the context can take what the last identifier names, or else
+/// returns why the path stops at it.
+fn check_identifier_path_last_component(
+    binder: &Binder,
+    context: IdentifierPathContext,
+    identifier: &ir::Identifier,
+    resolution: &Resolution,
+) -> Result<(), IdentifierPathStop> {
+    let kind_check = match resolution {
+        Resolution::Definition(definition_id) => {
+            if is_unresolved_import(binder, *definition_id) {
+                return Err(IdentifierPathStop::ReportedElsewhere);
+            }
+            context.check_definition(binder, *definition_id)
+        }
+        Resolution::Ambiguous(definition_ids) => {
+            let Some(set_kind) = overload_set_kind(binder, definition_ids) else {
+                // Declarations of different kinds sharing a name are a redeclaration,
+                // which is reported where they are declared.
+                return Err(IdentifierPathStop::ReportedElsewhere);
+            };
+            if !context.accepts_overload_set(set_kind) {
+                return Err(IdentifierPathStop::Report(ambiguous_reference(identifier)));
+            }
+            definition_ids
+                .iter()
+                .try_for_each(|definition_id| context.check_definition(binder, *definition_id))
+        }
+        // An alias leading nowhere is reported where it is imported. A
+        // built-in is not reachable from where paths resolve.
+        Resolution::BuiltIn(_) | Resolution::Unresolved => Ok(()),
+    };
+    kind_check.map_err(IdentifierPathStop::Report)
+}
+
+fn ambiguous_reference(identifier: &ir::Identifier) -> DiagnosticKind {
+    AmbiguousReference {
+        name: identifier.unparse().to_owned(),
+    }
+    .into()
+}
+
+/// Whether `definition_id` is an import of a file that could not be resolved,
+/// which is reported where it is imported.
+fn is_unresolved_import(binder: &Binder, definition_id: NodeId) -> bool {
+    let Some(Definition::Import(import_definition)) = binder.find_definition_by_id(definition_id)
+    else {
+        return false;
+    };
+    import_definition
+        .resolved_file_id
+        .as_ref()
+        .and_then(|file_id| binder.scope_id_for_file_id(file_id))
+        .is_none()
+}
+
+/// The kind of declaration an overload set is made of.
+#[derive(Clone, Copy, PartialEq)]
+enum OverloadSetKind {
+    Function,
+    Event,
+    /// A modifier resolves to all of its overrides.
+    Modifier,
+}
+
+/// The kind of the overload set the declarations sharing a name form, or
+/// `None` when they are a redeclaration instead: only functions, events and
+/// modifiers share a name, and only with declarations of their own kind.
+fn overload_set_kind(binder: &Binder, definition_ids: &[NodeId]) -> Option<OverloadSetKind> {
+    let kind_of = |definition_id: &NodeId| match binder.find_definition_by_id(*definition_id) {
+        Some(Definition::Function(_)) => Some(OverloadSetKind::Function),
+        Some(Definition::Event(_)) => Some(OverloadSetKind::Event),
+        Some(Definition::Modifier(_)) => Some(OverloadSetKind::Modifier),
+        _ => None,
+    };
+    let set_kind = kind_of(&definition_ids[0])?;
+    definition_ids[1..]
+        .iter()
+        .all(|definition_id| kind_of(definition_id) == Some(set_kind))
+        .then_some(set_kind)
 }
 
 /// When a symbol resolves to an ambiguous set of Solidity functions
@@ -337,11 +629,6 @@ fn filter_overridden_functions(
                 }
             }
             Definition::StateVariable(state_variable) => {
-                // TODO(validation) SDR[36]: the state variable should have the
-                // `override` attribute and the rest of the definitions should
-                // be either functions with the correct signature, state
-                // variables or private variables or constants.
-                //
                 // Remember the getter type if present to override functions in
                 // bases.
                 if let Some(getter_type_id) = state_variable.getter_type_id() {

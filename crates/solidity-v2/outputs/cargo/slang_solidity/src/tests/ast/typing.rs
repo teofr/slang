@@ -12,7 +12,7 @@ define_fixture!(
     NewDynamic,
     file: "main.sol", r#"
 // SPDX-License-Identifier: UNLICENSED
-pragma solidity ^0.8.0;
+pragma solidity >=0.8.0;
 
 contract C {
     function f() public pure {
@@ -27,12 +27,12 @@ contract C {
 
 /// Captures the resolved type of every function-call expression in a unit.
 #[derive(Default)]
-struct FunctionCallTypes {
-    types: Vec<Option<ast::Type>>,
+struct FunctionCallTypes<'a> {
+    types: Vec<Option<ast::Type<'a>>>,
 }
 
-impl Visitor for FunctionCallTypes {
-    fn enter_function_call_expression(&mut self, node: &ast::FunctionCallExpression) -> bool {
+impl<'a> Visitor<'a> for FunctionCallTypes<'a> {
+    fn enter_function_call_expression(&mut self, node: &ast::FunctionCallExpression<'a>) -> bool {
         self.types.push(node.get_type());
         true
     }
@@ -49,7 +49,7 @@ fn test_new_bytes_and_string_get_type() {
 
     // `new bytes(35)` and `new string(4)` type as `bytes memory` / `string
     // memory` (matching solc), not left unresolved.
-    let resolved: Vec<ast::Type> = finder
+    let resolved: Vec<ast::Type<'_>> = finder
         .types
         .into_iter()
         .map(|t| t.expect("each `new` call has a resolved type"))
@@ -154,12 +154,12 @@ fn test_function_get_type() {
 
 /// Captures the resolved type of every conditional expression in a unit.
 #[derive(Default)]
-struct ConditionalTypes {
-    types: Vec<Option<ast::Type>>,
+struct ConditionalTypes<'a> {
+    types: Vec<Option<ast::Type<'a>>>,
 }
 
-impl Visitor for ConditionalTypes {
-    fn enter_conditional_expression(&mut self, node: &ast::ConditionalExpression) -> bool {
+impl<'a> Visitor<'a> for ConditionalTypes<'a> {
+    fn enter_conditional_expression(&mut self, node: &ast::ConditionalExpression<'a>) -> bool {
         self.types.push(node.get_type());
         true
     }
@@ -169,7 +169,7 @@ impl Visitor for ConditionalTypes {
 fn test_conditional_function_type_has_no_associated_definition() {
     let source = r#"
 // SPDX-License-Identifier: UNLICENSED
-pragma solidity ^0.8.0;
+pragma solidity >=0.8.0;
 
 contract C {
     function f() internal {}
@@ -206,7 +206,7 @@ define_fixture!(
     MappingGetters,
     file: "main.sol", r#"
 // SPDX-License-Identifier: UNLICENSED
-pragma solidity ^0.8.0;
+pragma solidity >=0.8.0;
 
 contract C {
     mapping(string => uint256) public balances;
@@ -270,7 +270,7 @@ define_fixture!(
     StructGetters,
     file: "main.sol", r#"
 // SPDX-License-Identifier: UNLICENSED
-pragma solidity ^0.8.0;
+pragma solidity >=0.8.0;
 
 contract C {
     struct Account {
@@ -343,7 +343,7 @@ define_fixture!(
     LiteralPlusInteger,
     file: "main.sol", r#"
 // SPDX-License-Identifier: UNLICENSED
-pragma solidity ^0.8.0;
+pragma solidity >=0.8.0;
 
 contract C {
     function f(uint8 i) internal pure returns (uint256) {
@@ -357,7 +357,7 @@ define_fixture!(
     CalldataSlice,
     file: "main.sol", r#"
 // SPDX-License-Identifier: UNLICENSED
-pragma solidity ^0.8.0;
+pragma solidity >=0.8.0;
 
 contract C {
     function f(string calldata s, bytes calldata b, uint[] calldata u) external pure {
@@ -427,7 +427,7 @@ define_fixture!(
     BinaryOperatorCommonType,
     file: "main.sol", r#"
 // SPDX-License-Identifier: UNLICENSED
-pragma solidity ^0.8.0;
+pragma solidity >=0.8.0;
 
 contract C {
     function mul(uint8 i) internal pure returns (uint256) {
@@ -459,7 +459,10 @@ contract C {
 
 /// Returns the resolved type of the single `return <expr>;` statement in the
 /// named function of `contract`.
-fn return_expression_type(contract: &ast::ContractDefinition, function_name: &str) -> ast::Type {
+fn return_expression_type<'a>(
+    contract: &ast::ContractDefinition<'a>,
+    function_name: &str,
+) -> ast::Type<'a> {
     let function = contract
         .members()
         .iter()
@@ -538,7 +541,7 @@ fn test_calldata_slice_get_type() {
 
     // `f`'s body is five expression statements, each a slice or an index into a
     // slice, in source order.
-    let types: Vec<ast::Type> = function
+    let types: Vec<ast::Type<'_>> = function
         .body()
         .expect("function has a body")
         .statements()
@@ -605,7 +608,7 @@ define_fixture!(
     ConditionalTernary,
     file: "main.sol", r#"
 // SPDX-License-Identifier: UNLICENSED
-pragma solidity ^0.8.0;
+pragma solidity >=0.8.0;
 
 contract C {
     function pair() internal pure returns (uint256, uint256) {
@@ -685,7 +688,7 @@ define_fixture!(
     LibraryTypes,
     file: "main.sol", r#"
 // SPDX-License-Identifier: UNLICENSED
-pragma solidity ^0.8.0;
+pragma solidity >=0.8.0;
 
 library L {
     uint256 public constant PUBLIC_CONSTANT = 21;
@@ -766,7 +769,7 @@ define_fixture!(
     NamelessExternals,
     file: "main.sol", r#"
 // SPDX-License-Identifier: UNLICENSED
-pragma solidity ^0.8.0;
+pragma solidity >=0.8.0;
 
 contract C {
     fallback() external {}
@@ -803,7 +806,7 @@ define_fixture!(
     EncodeCallShapes,
     file: "main.sol", r#"
 // SPDX-License-Identifier: UNLICENSED
-pragma solidity ^0.8.0;
+pragma solidity >=0.8.0;
 
 interface I {
     function f(bytes calldata data) external returns (uint256);
@@ -844,12 +847,12 @@ contract C {
 
 /// Captures the type every `abi.encodeCall` call encodes against.
 #[derive(Default)]
-struct EncodeCallCalleeTypes {
-    types: Vec<Option<ast::Type>>,
+struct EncodeCallCalleeTypes<'a> {
+    types: Vec<Option<ast::Type<'a>>>,
 }
 
-impl Visitor for EncodeCallCalleeTypes {
-    fn enter_function_call_expression(&mut self, node: &ast::FunctionCallExpression) -> bool {
+impl<'a> Visitor<'a> for EncodeCallCalleeTypes<'a> {
+    fn enter_function_call_expression(&mut self, node: &ast::FunctionCallExpression<'a>) -> bool {
         let ast::Expression::MemberAccessExpression(member_access) = node.operand() else {
             return true;
         };
@@ -861,18 +864,18 @@ impl Visitor for EncodeCallCalleeTypes {
     }
 }
 
-/// What the fixture's `abi.encodeCall` calls encode against, in source order
-/// of their callees: `I.f`, `Other.publicFn`, `this.g`, `p`.
-fn encode_call_callee_types() -> [Option<ast::Type>; 4] {
-    let unit = EncodeCallShapes::build_compilation_unit();
-    encode_call_callee_types_in(&unit)
-        .try_into()
-        .unwrap_or_else(|callees: Vec<Option<ast::Type>>| {
+/// What the `EncodeCallShapes` fixture's `abi.encodeCall` calls encode
+/// against, in source order of their callees: `I.f`, `Other.publicFn`,
+/// `this.g`, `p`.
+fn encode_call_shapes_callee_types(unit: &CompilationUnit) -> [Option<ast::Type<'_>>; 4] {
+    encode_call_callee_types_in(unit).try_into().unwrap_or_else(
+        |callees: Vec<Option<ast::Type<'_>>>| {
             panic!("four `abi.encodeCall` calls, found {}", callees.len())
-        })
+        },
+    )
 }
 
-fn encode_call_callee_types_in(unit: &CompilationUnit) -> Vec<Option<ast::Type>> {
+fn encode_call_callee_types_in(unit: &CompilationUnit) -> Vec<Option<ast::Type<'_>>> {
     let mut finder = EncodeCallCalleeTypes::default();
     for file in unit.files() {
         accept_source_unit(&file.ast(), &mut finder);
@@ -880,7 +883,7 @@ fn encode_call_callee_types_in(unit: &CompilationUnit) -> Vec<Option<ast::Type>>
     finder.types
 }
 
-fn assert_external_taking_bytes_in_memory(shape: &str, callee: Option<ast::Type>) {
+fn assert_external_taking_bytes_in_memory(shape: &str, callee: Option<ast::Type<'_>>) {
     let Some(callee) = callee else {
         panic!("the call on `{shape}` should have a type it encodes against");
     };
@@ -909,7 +912,8 @@ fn assert_external_taking_bytes_in_memory(shape: &str, callee: Option<ast::Type>
 
 #[test]
 fn test_encode_call_type_name_callee_type() {
-    let [via_interface, via_foreign, _, _] = encode_call_callee_types();
+    let unit = EncodeCallShapes::build_compilation_unit();
+    let [via_interface, via_foreign, _, _] = encode_call_shapes_callee_types(&unit);
 
     assert_external_taking_bytes_in_memory("I.f", via_interface);
     assert_external_taking_bytes_in_memory("Other.publicFn", via_foreign);
@@ -917,7 +921,8 @@ fn test_encode_call_type_name_callee_type() {
 
 #[test]
 fn test_encode_call_function_value_callee_type() {
-    let [_, _, via_this, via_pointer] = encode_call_callee_types();
+    let unit = EncodeCallShapes::build_compilation_unit();
+    let [_, _, via_this, via_pointer] = encode_call_shapes_callee_types(&unit);
 
     assert_external_taking_bytes_in_memory("this.g", via_this);
     assert_external_taking_bytes_in_memory("p", via_pointer);
@@ -931,7 +936,7 @@ fn test_encode_call_internal_reference_callee_has_no_type() {
         "main.sol".into(),
         r#"
 // SPDX-License-Identifier: UNLICENSED
-pragma solidity ^0.8.0;
+pragma solidity >=0.8.0;
 
 contract C {
     function publicFn(bytes calldata data) public pure returns (uint256) {
@@ -959,7 +964,7 @@ define_fixture!(
     EncodeCallPointerWithEmptyTuple,
     file: "main.sol", r#"
 // SPDX-License-Identifier: UNLICENSED
-pragma solidity ^0.8.0;
+pragma solidity >=0.8.0;
 
 contract C {
     function encode(function() external p) external pure returns (bytes memory) {
@@ -986,7 +991,7 @@ define_fixture!(
     ModifierSignature,
     file: "main.sol", r#"
 // SPDX-License-Identifier: UNLICENSED
-pragma solidity ^0.8.0;
+pragma solidity >=0.8.0;
 
 contract C {
     modifier m(uint256 x, bool y) {
