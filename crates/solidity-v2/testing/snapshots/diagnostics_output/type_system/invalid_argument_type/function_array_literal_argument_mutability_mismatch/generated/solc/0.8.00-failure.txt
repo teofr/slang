@@ -1,0 +1,11 @@
+# This file is generated automatically by infrastructure scripts. Please don't edit by hand.
+
+Diagnostics: 1
+
+[TypeError 9553] Error: Invalid type for argument in function call. Invalid implicit conversion from function (uint256) pure[2] memory to function (uint256)[2] memory requested.
+    ╭─[input.sol:12:13]
+    │
+ 12 │         run([a, b]);
+    │             ───┬──  
+    │                ╰──── Error occurred here.
+────╯

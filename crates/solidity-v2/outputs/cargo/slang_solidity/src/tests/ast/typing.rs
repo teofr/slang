@@ -166,7 +166,7 @@ impl<'a> Visitor<'a> for ConditionalTypes<'a> {
 }
 
 #[test]
-fn test_conditional_function_type_has_no_associated_definition() {
+fn test_conditional_function_type_has_no_associated_definition_or_receiver() {
     let source = r#"
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity >=0.8.0;
@@ -199,6 +199,7 @@ contract C {
             panic!("expected one conditional typed as a function");
         };
         assert!(function_type.associated_definition().is_none());
+        assert!(function_type.implicit_receiver_type().is_none());
     }
 }
 

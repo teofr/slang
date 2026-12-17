@@ -277,6 +277,9 @@ impl<'a> FunctionType<'a> {
         })
     }
 
+    /// The contract or interface the function is declared in, which a call
+    /// through its name implicitly receives. A function value that flows
+    /// through an expression no longer has one, eg. `cond ? f : g`.
     pub fn implicit_receiver_type(&self) -> Option<Type<'a>> {
         self.inner
             .implicit_receiver_type

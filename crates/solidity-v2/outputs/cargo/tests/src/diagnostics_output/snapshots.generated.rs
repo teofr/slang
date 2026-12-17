@@ -2585,6 +2585,14 @@ mod resolution {
         }
 
         #[test]
+        fn overloaded_external_member_function_array_literal() -> Result<()> {
+            run(
+                "resolution/member_not_found",
+                "overloaded_external_member_function_array_literal",
+            )
+        }
+
+        #[test]
         fn parameter_on_error_instantiation() -> Result<()> {
             run(
                 "resolution/member_not_found",
@@ -3189,10 +3197,66 @@ mod resolution {
         }
 
         #[test]
+        fn overloaded_external_function_array_literal() -> Result<()> {
+            run(
+                "resolution/no_matching_callable_declaration",
+                "overloaded_external_function_array_literal",
+            )
+        }
+
+        #[test]
+        fn overloaded_free_function_array_literal() -> Result<()> {
+            run(
+                "resolution/no_matching_callable_declaration",
+                "overloaded_free_function_array_literal",
+            )
+        }
+
+        #[test]
+        fn overloaded_function_array_literal_fixed_and_dynamic() -> Result<()> {
+            run(
+                "resolution/no_matching_callable_declaration",
+                "overloaded_function_array_literal_fixed_and_dynamic",
+            )
+        }
+
+        #[test]
+        fn overloaded_function_array_literal_mixed_mutability() -> Result<()> {
+            run(
+                "resolution/no_matching_callable_declaration",
+                "overloaded_function_array_literal_mixed_mutability",
+            )
+        }
+
+        #[test]
+        fn overloaded_function_array_literal_mutability_mismatch() -> Result<()> {
+            run(
+                "resolution/no_matching_callable_declaration",
+                "overloaded_function_array_literal_mutability_mismatch",
+            )
+        }
+
+        #[test]
+        fn overloaded_function_array_literal_parameter_mismatch() -> Result<()> {
+            run(
+                "resolution/no_matching_callable_declaration",
+                "overloaded_function_array_literal_parameter_mismatch",
+            )
+        }
+
+        #[test]
         fn overloaded_internal_function_array_literal() -> Result<()> {
             run(
                 "resolution/no_matching_callable_declaration",
                 "overloaded_internal_function_array_literal",
+            )
+        }
+
+        #[test]
+        fn overloaded_nested_function_array_literal() -> Result<()> {
+            run(
+                "resolution/no_matching_callable_declaration",
+                "overloaded_nested_function_array_literal",
             )
         }
 
@@ -8617,6 +8681,14 @@ mod type_system {
         }
 
         #[test]
+        fn function_array_literal_and_variable() -> Result<()> {
+            run(
+                "type_system/incompatible_conditional_branches",
+                "function_array_literal_and_variable",
+            )
+        }
+
+        #[test]
         fn function_visibility_and_mutability() -> Result<()> {
             run(
                 "type_system/incompatible_conditional_branches",
@@ -8809,6 +8881,30 @@ mod type_system {
         #[test]
         fn event_without_emit() -> Result<()> {
             run("type_system/invalid_argument_type", "event_without_emit")
+        }
+
+        #[test]
+        fn function_array_literal_argument() -> Result<()> {
+            run(
+                "type_system/invalid_argument_type",
+                "function_array_literal_argument",
+            )
+        }
+
+        #[test]
+        fn function_array_literal_argument_mutability_mismatch() -> Result<()> {
+            run(
+                "type_system/invalid_argument_type",
+                "function_array_literal_argument_mutability_mismatch",
+            )
+        }
+
+        #[test]
+        fn function_array_literal_struct_construction() -> Result<()> {
+            run(
+                "type_system/invalid_argument_type",
+                "function_array_literal_struct_construction",
+            )
         }
 
         #[test]
