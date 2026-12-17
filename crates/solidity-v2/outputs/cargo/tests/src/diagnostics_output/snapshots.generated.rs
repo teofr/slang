@@ -3189,6 +3189,14 @@ mod resolution {
         }
 
         #[test]
+        fn overloaded_internal_function_array_literal() -> Result<()> {
+            run(
+                "resolution/no_matching_callable_declaration",
+                "overloaded_internal_function_array_literal",
+            )
+        }
+
+        #[test]
         fn positional_arguments() -> Result<()> {
             run(
                 "resolution/no_matching_callable_declaration",
